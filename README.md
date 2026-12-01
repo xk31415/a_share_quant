@@ -18,7 +18,7 @@
   实盘链路按这个方案实现；
 - 三份真实数据集（2020-2024 / 2015-2019 / 2025-01~2026-10）**不入库**，仓库只存内容指纹
   `data/MANIFEST.json`；
-- 435 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
+- 438 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
 
 ## 2. 项目结构
 
@@ -55,7 +55,7 @@ a_share_quant/
 ```bash
 python -m venv .venv
 pip install -e ".[dev]"
-python -m pytest            # 435 passed；测试不读真实数据
+python -m pytest            # 438 passed；测试不读真实数据
 ```
 
 核心依赖：`pandas / numpy / scipy / matplotlib / pyyaml / pyarrow`。没有 GPU、没有数据库。
@@ -445,6 +445,19 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
     data 段跑过（成功）就放行，不会误杀。**代价：`live/heartbeat.json` 被删或损坏时，
     每天 trade 前会多补一次数据**（幂等，约 80 秒），这是有意的取舍——补数据便宜，
     用旧数据下单不便宜。
+
+40. **对账脚本的崩溃会被"已入账"退出码吞掉**。熔断空仓日委托 0 笔 + 成交 0 条，
+    `match_orders()` 拿空 `orders` 派生 side 列（pandas 把空列表推断成 float64），
+    与 `aggregate_fills()` 空表的 object 列 merge 时抛 `ValueError`（2026-11-30 /
+    12-01 实盘两次）。更隐蔽的是：Python 未捕获异常的默认退出码正是 **1**，
+    而 1 的语义是"这批成交已经入过账"——`live_auto.stage_settle()` 见到 1 就
+    `return 0`，**日志里有 Traceback，心跳却记 rc=0**，钉钉和 NightWatch 都看不到。
+    已修两处：`aggregate_fills` 空表/`match_orders` 的 side 列都显式声明 dtype，
+    空表四种组合（委托空/成交空/全空/0 股）全部可控；`reconcile.py` 入口抽成
+    `run()`，未捕获异常一律按 2（人工处理）退出，1 只保留给真正的重复入账。
+    **残留影响**：11-30 与 12-01 两天的心跳 rc=0 是错的（当时对账实际崩了），
+    但崩溃发生在 `match_orders`，还没走到写持仓，且那两天本就空仓无成交，
+    `holdings.csv` 与 `equity_history.csv` 未受影响，不需要补账。
 
 ## 13. 纪律
 

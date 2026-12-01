@@ -391,7 +391,13 @@ def main() -> None:
     sys.exit(2 if critical else 0)
 
 
-if __name__ == "__main__":
+def run() -> None:
+    """脚本入口的退出码兜底。退出码 1 只保留给"这批已入过账"。
+
+    任何其它失败——输入错误、pandas 层的未捕获异常——都必须按 2（人工处理）
+    退出。Python 未捕获异常的默认退出码正是 1，撞上"已入账"后 live_auto
+    会当正常跳过、心跳记 rc=0（2026-11-30 / 12-01 实盘踩到）。
+    """
     try:
         main()
     except SystemExit as exc:
@@ -401,3 +407,11 @@ if __name__ == "__main__":
             print(exc.code, file=sys.stderr, flush=True)
             sys.exit(2)
         raise
+    except Exception as exc:                        # noqa: BLE001
+        print(f"对账未捕获异常（按人工处理退出）：{type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    run()

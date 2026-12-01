@@ -101,6 +101,17 @@ def test_match_orders_ignores_zero_share_orders():
     assert matched.empty
 
 
+def test_match_orders_empty_orders_and_empty_fills():
+    """熔断空仓日：委托 0 笔 + 成交 0 条，必须正常返回空对账表。
+
+    2026-11-30 / 12-01 实盘两次踩到：orders 只有表头时 side 列变 float64，
+    aggregate_fills 的空表 side 是 object，pandas merge 直接 ValueError。
+    未捕获异常退出码 1 又与"已入账"撞码，被 live_auto 吞成 rc=0 静默放行。
+    """
+    matched, unmatched = match_orders(_orders([]), normalize_fills(_fills([])))
+    assert matched.empty and unmatched.empty
+
+
 def test_slippage_sign_is_unfavourable_positive():
     orders = _orders([("A", "buy", 100, 10.0), ("B", "sell", 100, 10.0)])
     fills = normalize_fills(_fills([("A", "buy", 100, 10.05, 5),
@@ -509,6 +520,23 @@ def _cli(root, day, fills, *extra, holdings=None, save=None):
                           encoding="utf-8", cwd=str(root)).returncode
 
 
+def test_cli_empty_orders_and_empty_fills_exits_zero(tmp_path):
+    """端到端：熔断空仓日全链正常，退出码 0（不是崩溃后撞码的 1）。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    day = tmp_path / "2026-12-01"
+    day.mkdir()
+    (day / "orders.csv").write_text("symbol,side,shares,price,amount,note\n",
+                                    encoding="utf-8")
+    fills = tmp_path / "f.csv"
+    fills.write_text("symbol,side,shares,price,fee\n", encoding="utf-8")
+    book = tmp_path / "holdings.csv"
+    book.write_text("symbol,shares\n", encoding="utf-8")
+    assert _cli(root, day, fills, holdings=book, save=book) == 0
+    assert book.read_text(encoding="utf-8") == "symbol,shares\n"
+
+
 def test_changing_as_of_does_not_bypass_the_duplicate_guard(tmp_path):
     """R08 F-37：`--as-of` 不能成为绕过重复入账保护的手段。
 
@@ -639,6 +667,30 @@ def test_input_errors_exit_2_not_the_already_booked_code(tmp_path):
     assert _cli(root, day, bad, holdings=book) == 2
     assert _cli(root, day, tmp_path / "nope.csv", holdings=book) == 2
     assert _cli(root, tmp_path / "no_day", bad, holdings=book) == 2
+
+
+def test_unhandled_exception_exits_2_not_the_already_booked_code(monkeypatch):
+    """未捕获异常不能用退出码 1：1 是"已入过账"，live_auto 会当正常跳过。
+
+    2026-11-30 / 12-01 空批次 dtype 崩溃时 Python 默认退出码就是 1，
+    结果日志里有 Traceback、心跳却记 rc=0。入口兜底必须把它转成 2。
+    """
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "reconcile_cli", root / "scripts" / "reconcile.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def boom():
+        raise ValueError("模拟 pandas 层未捕获异常")
+
+    monkeypatch.setattr(mod, "main", boom)
+    with pytest.raises(SystemExit) as exc:
+        mod.run()
+    assert exc.value.code == 2
 
 
 def test_chinese_broker_export_is_recognised_and_shares_the_digest(tmp_path):

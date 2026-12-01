@@ -108,7 +108,17 @@ def normalize_fills(fills: pd.DataFrame) -> pd.DataFrame:
 def aggregate_fills(fills: pd.DataFrame) -> pd.DataFrame:
     """同一 (symbol, side) 的多笔成交合并成一笔，价格按股数加权。"""
     if fills.empty:
-        return pd.DataFrame(columns=["symbol", "side", "shares", "price", "fee"])
+        # 空表的列 dtype 必须与 match_orders 里的 o 一致（symbol/side 为 object）。
+        # 否则 pandas merge 以 float64 vs object 报 ValueError——熔断空仓日
+        # （委托 0 笔 + 成交 0 条）会崩，未捕获异常退出码 1 又撞上"已入账"，
+        # 被 live_auto 当成正常，心跳记 rc=0（2026-11-30 / 12-01 实盘）。
+        return pd.DataFrame({
+            "symbol": pd.Series(dtype="object"),
+            "side": pd.Series(dtype="object"),
+            "shares": pd.Series(dtype="int64"),
+            "price": pd.Series(dtype="float64"),
+            "fee": pd.Series(dtype="float64"),
+        })
     f = fills.copy()
     f["_amt"] = f["shares"] * f["price"]
     g = f.groupby(["symbol", "side"], as_index=False).agg(
@@ -144,7 +154,10 @@ def match_orders(orders: pd.DataFrame, fills: pd.DataFrame,
 
     o = orders.copy()
     o["symbol"] = o["symbol"].astype(str).str.strip()
-    o["side"] = [normalize_side(x) for x in o["side"]]
+    # 空表时列表推导赋回会得到 float64（pandas 对空列表的默认推断），
+    # 与 aggregate_fills 空表的 object 列 merge 会报 ValueError。显式指定 dtype。
+    o["side"] = pd.Series(
+        [normalize_side(x) for x in o["side"]], index=o.index, dtype="object")
     o["shares"] = pd.to_numeric(o["shares"], errors="coerce").fillna(0).astype(int)
     o["price"] = pd.to_numeric(o["price"], errors="coerce")
     # 0 股的委托是"无法成交"的记录，不参与对账
