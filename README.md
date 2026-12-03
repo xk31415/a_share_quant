@@ -18,7 +18,7 @@
   实盘链路按这个方案实现；
 - 三份真实数据集（2020-2024 / 2015-2019 / 2025-01~2026-10）**不入库**，仓库只存内容指纹
   `data/MANIFEST.json`；
-- 438 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
+- 445 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
 
 ## 2. 项目结构
 
@@ -55,7 +55,7 @@ a_share_quant/
 ```bash
 python -m venv .venv
 pip install -e ".[dev]"
-python -m pytest            # 438 passed；测试不读真实数据
+python -m pytest            # 445 passed；测试不读真实数据
 ```
 
 核心依赖：`pandas / numpy / scipy / matplotlib / pyyaml / pyarrow`。没有 GPU、没有数据库。
@@ -458,6 +458,15 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
     **残留影响**：11-30 与 12-01 两天的心跳 rc=0 是错的（当时对账实际崩了），
     但崩溃发生在 `match_orders`，还没走到写持仓，且那两天本就空仓无成交，
     `holdings.csv` 与 `equity_history.csv` 未受影响，不需要补账。
+41. **断路器的 cooldown 在实盘必须落盘，否则形同虚设**。回测是同一个策略实例跨天调用，
+    `_cooldown_left` 天然递减；`live_signal_hype.py` 每天起新进程、新建实例，
+    不持久化就每天从 0 开始——2026-12-03 实测每日 `signal_log` 全是 `circuit_breaker`，
+    从无 `circuit_cooldown`，配置里的 `cooldown_days=5` 从未生效。已修：状态写到
+    `<out_dir>/circuit_cooldown.json`（含信号日 + 剩余天数，原子写防半截 JSON），
+    下次 `observe_equity` 之前恢复；`out_dir` 跟着演练目录走，dry-run 不落盘，
+    不会污染生产或让演练替生产扣天数。文件损坏/日期晚于信号日显式拒绝，不静默当 0
+    绕过熔断。另注：熔断触发本身滞后——20 点暖机期间（11-13~11-24）权益已跌超 10%
+    却不评估，真正触发是 11-25 的 -12.86%，这是暖机窗口的固有代价，不是 bug。
 
 ## 13. 纪律
 

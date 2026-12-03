@@ -60,9 +60,54 @@ from a_share_quant.strategies.hype_watch import (  # noqa: E402
 from a_share_quant.universe.builder import UniverseBuilder, UniverseRules  # noqa: E402
 
 EQ_HISTORY = "equity_history.csv"
+# cooldown 跨进程状态：跟 out_dir 走，演练的 out_dir=live/_dryrun 天然隔离生产。
+# 回测不用这个文件——同一个策略实例跨天递减，落盘只服务每天新进程的实盘。
+COOLDOWN_STATE = "circuit_cooldown.json"
 # 与 scripts/live_signal.py 的 MAX_STALE_DAYS 相同；测试锁住这两个常数。
 MAX_STALE_DAYS = 15
 MIN_UNIVERSE = 200
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """临时文件 + replace：中途断电不会留下半截 JSON 把状态文件写坏。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def save_cooldown_state(out_dir: Path, as_of: str, days: int) -> None:
+    """落盘剩余冷静期。days 必须非负整数，拒绝绕过冷却的各种写法。"""
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        raise ValueError(f"cooldown days 必须是非负整数，收到 {days!r}")
+    payload = json.dumps(
+        {"date": str(as_of), "cooldown_left": int(days)},
+        ensure_ascii=False, indent=1)
+    atomic_write(out_dir / COOLDOWN_STATE, payload)
+
+
+def load_cooldown_state(out_dir: Path, as_of: str) -> int:
+    """读剩余冷静期。文件不存在视作 0（首次运行）；损坏或日期错乱显式拒绝。"""
+    path = out_dir / COOLDOWN_STATE
+    if not path.exists():
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:
+        raise SystemExit(
+            f"cooldown 状态文件损坏：{path}（{exc}）。"
+            "不要删文件绕过熔断；确认后手工修正 date 与 cooldown_left 两个字段。")
+    days = data.get("cooldown_left") if isinstance(data, dict) else None
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        raise SystemExit(
+            f"cooldown 状态文件字段非法：{path} 的 cooldown_left={days!r}，必须是非负整数。")
+    saved = str(data.get("date", ""))
+    today = str(as_of)
+    if saved and saved > today:
+        raise SystemExit(
+            f"cooldown 状态文件日期（{saved}）晚于本次信号日（{today}），"
+            f"目录或时钟错乱，拒绝出信号。")
+    return days
 
 
 def _load_holdings(path: str | None) -> dict[str, int]:
@@ -382,10 +427,16 @@ def main() -> None:
         params=params, theme_map=theme_map,
         benchmark=benchmark, excluded_symbols=excluded)
 
-    # ---- 断路器：喂历史权益（只读，dry-run 也不写）----
+    # ---- 断路器：喂历史权益 + 恢复跨进程 cooldown ----
+    # 实盘每天新进程、新实例，_cooldown_left 不持久化就会天天归零（cooldown 形同虚设）。
+    # 状态文件跟 out_dir 走：演练 out_dir=live/_dryrun，自然不碰生产状态。
     out_dir = root / args.out_dir
     eq_path = out_dir / EQ_HISTORY
     equity_hist = _load_equity_history(eq_path)
+    restored_days = load_cooldown_state(out_dir, as_of.strftime("%Y-%m-%d"))
+    if restored_days > 0:
+        print(f"[info] 恢复断路器冷静期：剩 {restored_days} 个信号日", flush=True)
+    strategy.restore_cooldown(restored_days)
     strategy.observe_equity(as_of, equity_hist)
 
     # ---- 出信号 ----
@@ -474,10 +525,15 @@ def main() -> None:
         equity_ts=as_of,
         equity=capital)
     if not wrote:
-        print("\n--dry-run：未写文件。")
+        print("\n--dry-run：未写文件（含 cooldown 状态）。")
         return
+    # 落盘的是 generate_target 递减后的剩余天数：触发当日 5→4，次日 4→3 …
+    # 只在 bundle 真正写成功后保存，避免信号没落盘却把 cooldown 扣掉。
+    save_cooldown_state(out_dir, as_of.strftime("%Y-%m-%d"), strategy.cooldown_left)
     print(f"\n已写入 {out_dir / as_of.strftime('%Y-%m-%d')}")
     print(f"委托 {len(orders)} 笔（orders.csv）")
+    if strategy.cooldown_left > 0:
+        print(f"断路器冷静期剩 {strategy.cooldown_left} 个信号日，已落盘")
 
 
 if __name__ == "__main__":

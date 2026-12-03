@@ -397,6 +397,21 @@ class HypeWatchStrategy(Strategy):
                 "hype_watch: 冷静期按信号日计数。调仓频率不是 D 时，"
                 "cooldown_days 不等于那么多个交易日。")
 
+    @property
+    def cooldown_left(self) -> int:
+        """剩余冷静期（信号日）。实盘落盘读这个值，别直接摸 _cooldown_left。"""
+        return int(self._cooldown_left)
+
+    def restore_cooldown(self, days: int) -> None:
+        """从持久化状态恢复倒计时。必须在 observe_equity 之前调用。
+
+        只接受非负整数：负数会把 cooldown 变成永久空仓或绕过冷却，字符串
+        "3" 会让后面的 `> 0` 比较抛 TypeError，都不静默修正。
+        """
+        if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+            raise ValueError(f"cooldown 天数必须是非负整数，收到 {days!r}")
+        self._cooldown_left = days
+
     def _warn(self, key: str, message: str) -> None:
         if key in self._warned:
             return
