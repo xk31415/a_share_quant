@@ -18,7 +18,7 @@
   实盘链路按这个方案实现；
 - 三份真实数据集（2020-2024 / 2015-2019 / 2025-01~2026-10）**不入库**，仓库只存内容指纹
   `data/MANIFEST.json`；
-- 452 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
+- 456 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
 
 ## 2. 项目结构
 
@@ -55,7 +55,7 @@ a_share_quant/
 ```bash
 python -m venv .venv
 pip install -e ".[dev]"
-python -m pytest            # 452 passed；测试不读真实数据
+python -m pytest            # 456 passed；测试不读真实数据
 ```
 
 核心依赖：`pandas / numpy / scipy / matplotlib / pyyaml / pyarrow`。没有 GPU、没有数据库。
@@ -462,7 +462,7 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
     `_cooldown_left` 天然递减；`live_signal_hype.py` 每天起新进程、新建实例，
     不持久化就每天从 0 开始——2026-12-03 实测每日 `signal_log` 全是 `circuit_breaker`，
     从无 `circuit_cooldown`，配置里的 `cooldown_days=5` 从未生效。已修：状态写到
-    `<out_dir>/circuit_cooldown.json`（含信号日 + 剩余天数，原子写防半截 JSON），
+    `<out_dir>/circuit_cooldown.json`（含执行日 + 剩余天数，原子写防半截 JSON），
     下次 `observe_equity` 之前恢复；`out_dir` 跟着演练目录走，dry-run 不落盘，
     不会污染生产或让演练替生产扣天数。文件损坏/日期晚于信号日显式拒绝，不静默当 0
    绕过熔断。熔断触发本身也曾滞后，见第 42 条。
@@ -474,6 +474,16 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
    （默认 3），不足 lookback 时用已有全部点算窗口内峰值回撤，少于 3 点仍 warmup。
    满 20 点时窗口取法逐位不变；参数须满足 `2 <= min_points <= lookback`。
    注意：净值表缺交易日是任务没跑，不是写入逻辑漏写，修代码不会补回那几天的净值。
+
+43. **as_of 回退不能把上一轮委托整目录覆盖掉**。实盘按执行日跑，数据未收盘时
+   `_resolve_as_of` 回退到上一交易日；2026-11-19 数据只到 11-16，回退后的
+   `live/<as_of>` 与 11-17 那轮同名，把 600410/600977/603286 的卖出委托
+   （`orders.csv`/`placement.csv`/`signal_log.csv`）全覆盖了，只剩 `fills/` 能查账。
+   已修：两个信号脚本都经 `unique_run_dir` 落盘——首次仍写 `live/<as_of>`，目录里
+   已有文件时改写到 `live/<as_of>__exec-<执行日>`，再撞加序号；`find_recent_orders`
+   按 mtime 取最新目录，下游无需改。同时把 cooldown 状态键从信号日改成执行日，
+   避免同一信号日重跑把冷静期连扣两次。注意：历史上已被覆盖的目录不会自动恢复，
+   那几轮只能靠 `fills/` 和运行日志还原。
 
 ## 13. 纪律
 

@@ -50,6 +50,7 @@ from a_share_quant.live.signal import (  # noqa: E402
     DEFAULT_LOT_SIZE,
     DEFAULT_MIN_TRADE_VALUE,
     diff_orders,
+    unique_run_dir,
 )
 from a_share_quant.strategies.hype_watch import (  # noqa: E402
     HypeWatchParams,
@@ -433,7 +434,11 @@ def main() -> None:
     out_dir = root / args.out_dir
     eq_path = out_dir / EQ_HISTORY
     equity_hist = _load_equity_history(eq_path)
-    restored_days = load_cooldown_state(out_dir, as_of.strftime("%Y-%m-%d"))
+    # cooldown 状态按**执行日**记：数据回退让同一信号日在两轮里出现时，
+    # 按信号日记会被连扣两次（2026-12-03 查账时发现的相邻缺陷）。
+    state_key = (pd.Timestamp(args.as_of).strftime("%Y-%m-%d")
+                 if args.as_of else as_of.strftime("%Y-%m-%d"))
+    restored_days = load_cooldown_state(out_dir, state_key)
     if restored_days > 0:
         print(f"[info] 恢复断路器冷静期：剩 {restored_days} 个信号日", flush=True)
     strategy.restore_cooldown(restored_days)
@@ -514,10 +519,12 @@ def main() -> None:
     for w in strategy.warnings:
         print(f"  [warn] {w}")
 
+    # as_of 回退时同一信号日可能在不同执行日重跑，独立目录保住上一轮委托。
+    run_dir = unique_run_dir(out_dir, as_of, args.as_of)
     # 断路器记的是出信号时的账户估值（现金 + 持仓市值），不是目标仓位的市值。
     wrote = write_live_bundle(
         dry_run=bool(args.dry_run),
-        date_dir=out_dir / as_of.strftime("%Y-%m-%d"),
+        date_dir=run_dir,
         orders_df=orders_df,
         log_df=log_df,
         summary=summary,
@@ -529,8 +536,8 @@ def main() -> None:
         return
     # 落盘的是 generate_target 递减后的剩余天数：触发当日 5→4，次日 4→3 …
     # 只在 bundle 真正写成功后保存，避免信号没落盘却把 cooldown 扣掉。
-    save_cooldown_state(out_dir, as_of.strftime("%Y-%m-%d"), strategy.cooldown_left)
-    print(f"\n已写入 {out_dir / as_of.strftime('%Y-%m-%d')}")
+    save_cooldown_state(out_dir, state_key, strategy.cooldown_left)
+    print(f"\n已写入 {run_dir}")
     print(f"委托 {len(orders)} 笔（orders.csv）")
     if strategy.cooldown_left > 0:
         print(f"断路器冷静期剩 {strategy.cooldown_left} 个信号日，已落盘")

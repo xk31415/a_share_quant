@@ -18,6 +18,7 @@ from a_share_quant.live.signal import (
     quote_symbols,
     rank_universe,
     size_positions,
+    unique_run_dir,
 )
 
 
@@ -566,3 +567,52 @@ def test_both_signal_scripts_word_the_rollback_the_same(capsys):
 
     assert outs[0] == outs[1], f"两处文案不一致：\n  live_signal      {outs[0]!r}\n  live_signal_hype {outs[1]!r}"
     assert "日线尚未生成" in outs[0]
+
+
+def test_unique_run_dir_keeps_plain_name_for_a_fresh_signal_day(tmp_path):
+    """第一次落盘仍是 live/<as_of>，不能因为修覆盖就改掉默认目录。"""
+    live = tmp_path / "live"
+    assert unique_run_dir(live, "2026-11-16", requested="2026-11-16") == live / "2026-11-16"
+    assert not live.exists()
+
+
+def test_unique_run_dir_does_not_overwrite_when_as_of_rolls_back(tmp_path):
+    """as_of 回退导致同一信号日在不同执行日重跑，旧委托必须留着。
+
+    2026-11-19 数据只到 11-16，信号日回退到 11-16，把 11-17 那批
+    600410/600977/603286 的卖出委托整目录覆盖了；只剩 fills 能查账。
+    """
+    live = tmp_path / "live"
+    old = live / "2026-11-16"
+    old.mkdir(parents=True)
+    (old / "orders.csv").write_text("old\n", encoding="utf-8")
+
+    first = unique_run_dir(live, "2026-11-16", requested="2026-11-19")
+    assert first == live / "2026-11-16__exec-2026-11-19"
+    assert (old / "orders.csv").read_text(encoding="utf-8") == "old\n"
+
+    first.mkdir(parents=True, exist_ok=True)
+    (first / "orders.csv").write_text("first retry\n", encoding="utf-8")
+    second = unique_run_dir(live, "2026-11-16", requested="2026-11-19")
+    assert second == live / "2026-11-16__exec-2026-11-19-2"
+    assert (first / "orders.csv").read_text(encoding="utf-8") == "first retry\n"
+
+
+def test_both_signal_scripts_route_their_bundle_through_unique_run_dir():
+    """两个信号脚本都要用独立目录，不能只修正在跑的那一条路径。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "scripts"
+    for name in ("live_signal.py", "live_signal_hype.py"):
+        src = (root / name).read_text(encoding="utf-8")
+        assert "unique_run_dir(" in src, f"{name} 仍会覆盖同日旧委托"
+        assert "date_dir=run_dir" in src or "run_dir=run_dir" in src, f"{name} 算了独立目录却没用"
+
+
+def test_hype_cooldown_state_is_keyed_by_execution_day():
+    """同一信号日因数据回退重跑两次，cooldown 不能连扣两天。"""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "live_signal_hype.py").read_text(encoding="utf-8")
+    assert "load_cooldown_state(out_dir, state_key)" in src
+    assert "save_cooldown_state(out_dir, state_key," in src

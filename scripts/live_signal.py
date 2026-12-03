@@ -44,6 +44,7 @@ from a_share_quant.live.signal import (
     build_plan,
     rank_universe,
     render_text,
+    unique_run_dir,
     write_plan,
 )
 from a_share_quant.universe.builder import UniverseBuilder, UniverseRules
@@ -393,7 +394,9 @@ def main() -> None:
     if args.dry_run:
         print("\n--dry-run：未写文件。", flush=True)
         return
-    out = write_plan(plan, root / args.out_dir)
+    # as_of 回退时同一信号日可能在不同执行日重跑，独立目录保住上一轮委托。
+    run_dir = unique_run_dir(root / args.out_dir, as_of, args.as_of)
+    out = write_plan(plan, root / args.out_dir, run_dir=run_dir)
     print(f"\n已写入 {out}", flush=True)
 
 

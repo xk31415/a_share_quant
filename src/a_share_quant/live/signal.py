@@ -464,9 +464,36 @@ def render_text(plan: LivePlan, top: int = 15) -> str:
     return "\n".join(lines)
 
 
-def write_plan(plan: LivePlan, out_dir: str | Path) -> Path:
+def unique_run_dir(out_dir: str | Path, as_of, requested: str | None = None) -> Path:
+    """给每次信号运行一个独立目录，防止 as_of 回退时把上一轮委托覆盖掉。
+
+    自动化按**执行日**跑，数据当天没收盘时会回退到上一交易日。2026-11-19
+    数据只到 11-16，回退后的信号日与 11-17 那轮相同，旧实现直接写
+    ``live/<as_of>``，把 11-17 卖出的 600410/600977/603286 的委托整目录覆盖。
+
+    第一次落盘仍用 ``live/<as_of>``（默认行为逐位不变）；目录里已有文件时
+    追加 ``__exec-<执行日>``，再撞就加序号。按修改时间找委托的
+    ``live_auto.find_recent_orders`` 会把新目录当成最新一轮，无需改下游。
+    """
+    base = Path(out_dir) / pd.Timestamp(as_of).strftime("%Y-%m-%d")
+    if not (base.exists() and any(base.iterdir())):
+        return base
+    tag = (pd.Timestamp(requested).strftime("%Y-%m-%d")
+           if requested else "rerun")
+    stem = f"{base.name}__exec-{tag}"
+    candidate = base.parent / stem
+    seq = 2
+    while candidate.exists() and any(candidate.iterdir()):
+        candidate = base.parent / f"{stem}-{seq}"
+        seq += 1
+    return candidate
+
+
+def write_plan(plan: LivePlan, out_dir: str | Path,
+               run_dir: str | Path | None = None) -> Path:
     """落盘 target.csv / orders.csv / summary.json。"""
-    d = Path(out_dir) / plan.as_of.strftime("%Y-%m-%d")
+    d = (Path(run_dir) if run_dir is not None
+         else Path(out_dir) / plan.as_of.strftime("%Y-%m-%d"))
     d.mkdir(parents=True, exist_ok=True)
     plan.target.to_csv(d / "target.csv", index=False, encoding="utf-8")
     plan.orders.to_csv(d / "orders.csv", index=False, encoding="utf-8")
