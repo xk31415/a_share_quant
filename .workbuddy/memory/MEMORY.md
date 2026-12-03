@@ -14,7 +14,7 @@
 
 ## 工作流程
 
-- 改代码后跑 `python -m pytest`（当前 431 passed），失败不许报完成；新测试先红后绿。
+- 改代码后跑 `python -m pytest`（当前 438 passed），失败不许报完成；新测试先红后绿。
 - 真实下单**非幂等**：禁止 `run_step_retry` 包裹（部分成功重试 = 重复买入）；只有幂等步骤
   （补数据/拉持仓/拉成交/演练下单）可重试。
 - 改口径后 grep 全文找旧数字；收尾动作是从文件第一行读到最后一行（表头、摘要、清单都要看）。
@@ -72,44 +72,38 @@
   （3.10/gmtrade 已卸载）；计划任务 `/tr` 必须写**绝对脚本路径**——schtasks 没有工作目录
   参数，相对路径在默认 cwd=System32 下直接退出码 2（2026-10-26/27 踩过）。
   服务器是**精简副本**：没有 `tests/`、没装 pytest，验证靠 import 冒烟 + dry-run。
-- **服务器 SSH 认证**（2026-10-28 起）：管理员组走
-  `C:\ProgramData\ssh\administrators_authorized_keys`（Windows 特殊路径，ACL 必须是
-  Administrators+SYSTEM 完全控制，否则 sshd 忽略整个文件）。**标准运维 key：
-  `~/.nightwatch/ops_ed25519`**（指纹 `SHA256:3WShXTvNpbx6INscfeh3wsJC2FyaROcplWqNWkzyaiU`，
-  别名 nightwatch-ops）。下面这条**直连写法只限单次应急**（daemon 起不来且只需跑一条命令），
-  常规查服务器一律走常驻 daemon，见下一条：
-  ```
-  ssh -i C:/Users/67478/.nightwatch/ops_ed25519 -o BatchMode=yes Administrator@8.134.172.15 "<cmd>"
-  ```
-  远端默认 shell 是 **cmd.exe**，所以命令用 cmd 语法（`cd /d`、`set X=1&&`、`&&`）。
-  **只授权 1 把**（nightwatch-ops）。`~/.ssh/id_ed25519`（GitHub 通用那把）2026-10-28
-  曾追加作兜底，当天已撤销——一把 GitHub key 反过来能登生产服务器，泄露面没必要放大。
-  `PasswordAuthentication` 仍是默认 yes，密码还能兜底；真关掉前先确认每台机器的公钥都进了文件。
-  **路径坑**：Git Bash 会把命令里的 `C:\x\y` 转成 `C:/x/y`。Python 吃正斜杠所以没事，
-  但 `findstr` / `icacls` 这类把 `/` 当开关的会炸（报「无法打开 C:xxx」）——要么用
-  `%ProgramData%\...` 变量，要么这类文件操作用 paramiko/SFTP 做。
-  paramiko 连法：`connect(..., key_filename=~/.nightwatch/ops_ed25519, look_for_keys=False)`。
-- **服务器 SSH 一律走常驻 daemon，禁止退回短连接**（2026-11-12 固化）：
-  2026-10-27 前后 40+ 次短连接把服务器认证打回 `Connection reset by peer`，主人明确
-  要求「连上后一直保持连接，不要断开」。机制是 `C:\Users\67478\.nightwatch\ssh_daemon.py`：
-  后台 `serve`（本地 `127.0.0.1:19555`），之后所有命令用 `ask "<cmd>" [timeout]`、
-  传文件用 `put`，30s keepalive + 90s 心跳 + 断线退避，**全程复用一条 SSH 连接**。
-  每次开会话先 `netstat -ano | grep 19555` 确认在；跨会话常被回收，重启即可
-  （Git Bash 后台失败先 `mkdir -p /tmp`，2026-11-13 又一次验证）。
-  **客户端 socket 超时已修**（2026-11-13）：原来 `_send()` 固定 30s，`ask ... 420`
-  只作用于服务端 `run_cmd`，扫安全日志这类长命令客户端会先 `TimeoutError` 断线、
-  服务端还在跑结果却拿不回；现在按 `timeout+60` 设 `settimeout`，传的 timeout 才真生效。
-  **不要因为后台进程一时起不来就改成「每条命令一条 paramiko 连接」，更别把这种降级
-  写进结论当成方案**——那是把已修好的问题放回来。后台启动失败先查 `/tmp`
-  （Git Bash 后台任务要写 payload 脚本，`mkdir -p /tmp` 后重试即可），别主动带
-  「绕过沙箱」参数（会向主人弹授权）；前台命令超时会被 SIGTERM 杀，不能用来常驻。
-  真要临时降级，只限**单条连接跑完所有查询**、用完立刻恢复 daemon，并在日志标注是降级。
+- **服务器 SSH：认证 + 常驻 daemon**（认证 2026-10-28 / daemon 2026-11-12 固化）：
+  管理员组走 `C:\ProgramData\ssh\administrators_authorized_keys`（ACL 必须 Administrators+SYSTEM
+  完全控制，否则 sshd 忽略整个文件）；**只授权 1 把** ops key `~/.nightwatch/ops_ed25519`
+  （指纹 `SHA256:3WShXTvNpbx6INscfeh3wsJC2FyaROcplWqNWkzyaiU`）——GitHub 通用 key 曾追加作兜底、
+  当天即撤销（一把 GitHub key 反过来能登生产）。账户用 `nw_svc_ssh7`（SSH 专用，见下账户分离），
+  旧 `Administrator` 不要再用；远端 shell 是 **cmd.exe**（`cd /d`、`set X=1&&`、`&&`）。
+  `PasswordAuthentication` 仍默认 yes，密码可兜底；关掉前先确认每台机器的公钥都进了文件。
+  Git Bash 会把 `C:\x\y` 转成 `C:/x/y`：Python 无事，但 `findstr`/`icacls` 把 `/` 当开关会炸
+  ——用 `%ProgramData%\...` 变量或 paramiko（`connect(..., key_filename=~/.nightwatch/ops_ed25519,
+  look_for_keys=False)`）。
+  **常规一律走常驻 daemon**：`C:\Users\67478\.nightwatch\ssh_daemon.py` 后台 `serve`（本地 19555），
+  之后 `ask "<cmd>" [timeout]` / `put`，全程复用一条 SSH 连接——40+ 次短连接曾把认证打回
+  `Connection reset by peer`，主人明确要求不断开。开会话先 `netstat -ano | grep 19555`，
+  被回收就重启（失败先 `mkdir -p /tmp`，别带「绕过沙箱」参数会弹授权；前台命令超时被 SIGTERM 杀）。
+  `ask` 的 timeout 现在真生效（客户端按 timeout+60 设 settimeout，扫安全日志要传够）。
+  **禁止降级为每条命令一条 paramiko 连接，更别把降级写进结论当方案**——那是把已修好的放回来；
+  真要临时降级只限单条连接跑完所有查询、用完立刻恢复 daemon 并在日志标注。
+  **单次应急直连**（daemon 起不来且只跑一条）：
+  `ssh -i C:/Users/67478/.nightwatch/ops_ed25519 -o BatchMode=yes nw_svc_ssh7@8.134.172.15 "<cmd>"`。
 - **实盘三个计划任务以 `SYSTEM` 运行**（2026-11-19 起）：`a_share_quant_data/trade/settle`，
   `Run As User: SYSTEM`。原因：Administrator 被 RDP 爆破长期锁定（4740 每 12 分钟一次），
   任务用 `LogonType=Password` 卡在登录阶段（Event 101/104、错误值 2147944309=1335），
   11-18 三阶段全灭。**改 SYSTEM 是单向操作**（没有密码改不回 Administrator），
   必须先建一次性探针任务以 SYSTEM 跑 `gm_bridge.py pull-holdings` 验证凭据/网络/写盘，
-  再改生产任务。RDP 未收敛，账户仍会被锁，但已不影响任务。
+  再改生产任务。改 SYSTEM 后账户锁定不再影响任务。
+- **账户分离（2026-12-02）**：SSH 通道账户 `nw_svc_ssh7`、RDP 图形账户 `nw_desk_7q`，
+  均为随机 14 位密码、Administrator 组，复用 `administrators_authorized_keys` 的 ops key。
+  Administrator 保留不禁用、作最后回退。用户实测 `nw_desk_7q` 图形登录成功。
+  改 RDP 端口/禁 Administrator RDP 用户暂缓，触发时再做。
+- **账户锁定策略是机器级全局、无 per-user**（2026-12-02）：当前阈值 10 次 / 锁定 10 分钟 /
+  观察窗口 10 分钟。`net accounts` 同时下调 duration 与 window 时**必须先降 window 再降
+  duration**，否则 duration 被 `System error 87` 拒绝（Windows 要求 duration ≥ window）。
 - **远端 cmd 会吃掉反斜杠**：经 ssh 执行 `dir C:\AppData\NightWatch` 时 `\A` 消失
   （报「命令行格式不正确 - ppData」）。本地用 `chr(92)` 拼路径、heredoc 传命令绕开，
   不要试图用正斜杠（cmd 把 `/` 当开关）。
