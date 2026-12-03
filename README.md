@@ -18,7 +18,7 @@
   实盘链路按这个方案实现；
 - 三份真实数据集（2020-2024 / 2015-2019 / 2025-01~2026-10）**不入库**，仓库只存内容指纹
   `data/MANIFEST.json`；
-- 445 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
+- 452 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
 
 ## 2. 项目结构
 
@@ -55,7 +55,7 @@ a_share_quant/
 ```bash
 python -m venv .venv
 pip install -e ".[dev]"
-python -m pytest            # 445 passed；测试不读真实数据
+python -m pytest            # 452 passed；测试不读真实数据
 ```
 
 核心依赖：`pandas / numpy / scipy / matplotlib / pyyaml / pyarrow`。没有 GPU、没有数据库。
@@ -465,8 +465,15 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
     `<out_dir>/circuit_cooldown.json`（含信号日 + 剩余天数，原子写防半截 JSON），
     下次 `observe_equity` 之前恢复；`out_dir` 跟着演练目录走，dry-run 不落盘，
     不会污染生产或让演练替生产扣天数。文件损坏/日期晚于信号日显式拒绝，不静默当 0
-    绕过熔断。另注：熔断触发本身滞后——20 点暖机期间（11-13~11-24）权益已跌超 10%
-    却不评估，真正触发是 11-25 的 -12.86%，这是暖机窗口的固有代价，不是 bug。
+   绕过熔断。熔断触发本身也曾滞后，见第 42 条。
+
+42. **暖机期不能凑满 lookback 才评估回撤**。原实现要求净值表满 20 个点才开始算回撤，
+   不足就 `circuit_warmup` 直接放行。2026-12-03 实盘净值表从 10-20 起，到 11-24
+   才凑满 20 点（中间缺 11-17/18、11-26 三天任务没跑），期间权益从 103.5 万跌到
+   91.2 万（-11.9%）全程裸奔，熔断直到 11-25 才生效。已修：新增 `circuit_min_points`
+   （默认 3），不足 lookback 时用已有全部点算窗口内峰值回撤，少于 3 点仍 warmup。
+   满 20 点时窗口取法逐位不变；参数须满足 `2 <= min_points <= lookback`。
+   注意：净值表缺交易日是任务没跑，不是写入逻辑漏写，修代码不会补回那几天的净值。
 
 ## 13. 纪律
 

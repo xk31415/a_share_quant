@@ -120,7 +120,7 @@ python scripts/run_baseline_backtest.py --strategy hype_watch \
 
 窗口是滚动峰值。20 天前的高点如果已经滚出窗口，就不再算。历史高点从回测第一天算起的那种回撤，这里不算。
 
-权益序列里晚于信号日的点会被丢掉。样本不足 `lookback` 天时记 `circuit_warmup`，不断路。`-8%` 要写成 `-0.08`，写成 `-8` 会报错。
+权益序列里晚于信号日的点会被丢掉。样本不足 `lookback` 时用已有全部点算窗口内峰值回撤（至少 `min_points` 个，默认 3），不再一路 `circuit_warmup` 放行——不足 20 点也要防住深回撤；少于 `min_points` 才记 `circuit_warmup`。`-8%` 要写成 `-0.08`，写成 `-8` 会报错。
 
 ---
 
@@ -173,7 +173,8 @@ symbol,theme,start_date,end_date
 | `limitup_abs_tol` | 0.0001 | `close + tol >= limit_up` 视为涨停（元） |
 | `csv_require_trigger` | true | false 时只回放名单 |
 | `circuit_breaker.lookback` | 20 | 滚动交易日 |
+| `circuit_breaker.min_points` | 3 | 暖机期最少几个点就开始评估回撤，须在 2..lookback |
 | `circuit_breaker.max_drawdown` | -0.08 | 峰值回撤阈值 |
 | `circuit_breaker.cooldown_days` | 5 | 含触发当日 |
 
-已知限制见 README 第 30 条。
+已知限制见 README 第 30、41、42 条。

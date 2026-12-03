@@ -39,8 +39,9 @@
 ------------
 信号日收盘权益相对近 ``circuit_lookback`` 个交易日峰值的回撤
 ``<= circuit_max_drawdown``（默认 -8%）时，当日及随后若干个信号日目标为空仓。
-窗口是滚动峰值，不是从回测起点起的历史高点。冷静期按信号日计数；
-日频时才等于 N 个交易日。权益里晚于 as_of 的点会被丢掉。
+窗口是滚动峰值，不是从回测起点起的历史高点。权益点不足 lookback 时用已有全部点
+评估（至少 ``circuit_min_points`` 个），不因暖机让最陡的下跌裸奔。冷静期按信号日
+计数；日频时才等于 N 个交易日。权益里晚于 as_of 的点会被丢掉。
 """
 from __future__ import annotations
 
@@ -130,6 +131,7 @@ class HypeWatchParams:
     csv_require_trigger: bool = True
     circuit_enabled: bool = True
     circuit_lookback: int = 20
+    circuit_min_points: int = 3       # 暖机期最少几个点就开始评估回撤
     circuit_max_drawdown: float = -0.08
     circuit_cooldown_days: int = 5
     commission_rate: float = 0.00025
@@ -173,6 +175,11 @@ class HypeWatchParams:
         if self.circuit_enabled:
             if int(self.circuit_lookback) < 2:
                 raise ValueError("circuit_lookback 必须 >= 2（否则滚动峰值回撤恒为 0）")
+            min_pts = int(self.circuit_min_points)
+            if min_pts < 2 or min_pts > int(self.circuit_lookback):
+                raise ValueError(
+                    "circuit_min_points 必须在 2..circuit_lookback"
+                    "（<2 没有可信峰值，>lookback 暖机保护形同虚设）")
             dd = float(self.circuit_max_drawdown)
             if not -1.0 < dd < 0.0:
                 raise ValueError(
@@ -236,6 +243,7 @@ class HypeWatchParams:
             circuit_enabled=_require_bool(
                 cb.get("enabled", True), "circuit_breaker.enabled"),
             circuit_lookback=int(cb.get("lookback", 20)),
+            circuit_min_points=int(cb.get("min_points", 3)),
             circuit_max_drawdown=float(cb.get("max_drawdown", -0.08)),
             circuit_cooldown_days=int(cb.get("cooldown_days", 5)),
         )
@@ -431,10 +439,14 @@ class HypeWatchStrategy(Strategy):
             self._circuit_reason = "circuit_off"
             return
         eq = self._equity_until(equity, ts)
-        if len(eq) < int(self.params.circuit_lookback):
+        # 暖机期也评估：净值表缺交易日或策略刚起步时，凑满 lookback 可能要一个月，
+        # 最陡的回撤正好落在这段真空里（2026-11-16→11-25 实盘事故）。
+        # 有多少点用多少点，但不足 min_points 时不硬猜峰值。
+        min_pts = int(self.params.circuit_min_points)
+        if len(eq) < min_pts:
             self._circuit_reason = "circuit_warmup"
             return
-        window = eq.iloc[-int(self.params.circuit_lookback):]
+        window = eq.iloc[-min(len(eq), int(self.params.circuit_lookback)):]
         peak = float(window.max())
         last = float(eq.iloc[-1])
         if not (peak > 0.0 and last > 0.0):
