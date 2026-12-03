@@ -67,7 +67,7 @@ hype_watch:
   csv_require_trigger: true # false = 只回放晨报名单，涨停家数与超额门槛不生效
   circuit_breaker:
     enabled: true
-    lookback: 20            # 滚动交易日峰值，不是从回测起点起的历史高点
+    lookback: 30            # 滚动交易日峰值，不是从回测起点起的历史高点（2026-12-03 由 20 调大）
     max_drawdown: -0.08     # 峰值回撤达到或深于 -8% 则空仓；-8% 写成 -0.08
     cooldown_days: 5        # 含触发当日的信号日个数
   costs:

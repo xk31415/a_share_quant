@@ -515,7 +515,7 @@ def test_settings_yaml_keeps_global_costs_and_sets_ten_bps_one_way():
     assert params.max_themes == 3
     assert params.min_limitup_count == 3
     assert params.min_theme_excess == pytest.approx(0.01)
-    assert params.circuit_lookback == 20
+    assert params.circuit_lookback == 30
     assert params.circuit_max_drawdown == pytest.approx(-0.08)
     assert params.circuit_cooldown_days == 5
     assert params.observe_horizons == (1, 3, 5)

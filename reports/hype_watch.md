@@ -172,7 +172,7 @@ symbol,theme,start_date,end_date
 | `benchmark` | 000852 | 超额用的指数（中证1000），读 `benchmark.csv` |
 | `limitup_abs_tol` | 0.0001 | `close + tol >= limit_up` 视为涨停（元） |
 | `csv_require_trigger` | true | false 时只回放名单 |
-| `circuit_breaker.lookback` | 20 | 滚动交易日 |
+| `circuit_breaker.lookback` | 20 | 滚动交易日；**实盘 `config/settings.yaml` 已覆盖为 30**（2026-12-03 起） |
 | `circuit_breaker.min_points` | 3 | 暖机期最少几个点就开始评估回撤，须在 2..lookback |
 | `circuit_breaker.max_drawdown` | -0.08 | 峰值回撤阈值 |
 | `circuit_breaker.cooldown_days` | 5 | 含触发当日 |
