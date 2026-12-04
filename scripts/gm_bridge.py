@@ -642,6 +642,43 @@ def cmd_place_orders(args) -> int:
 
 
 # ---- 成交回报 ----
+# 掘金仿真账户实测费率（2026-10-28 ~ 11-26 逐日现金流反推，绝大多数日子逐分吻合）：
+# 双边佣金 2.1bp，卖出另加印花税 10bp。成交回报的 fee/commission 字段恒为 0，
+# 权威值在 get_cash() 的 cum_commission；这两条都拿不到时才用费率兜底。
+FEE_RATE_BUY = 0.00021
+FEE_RATE_SELL = 0.00121
+
+
+def _load_fee_state(path: Path) -> float | None:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        cum = float(data["cum_commission"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return cum if cum >= 0 else None
+
+
+def _save_fee_state(path: Path, cum: float, date: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"cum_commission": float(cum), "date": date},
+                              ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _allocate_fees(total: float, weights: list[float]) -> list[float]:
+    """按权重分摊当日总费用，四舍五入后把尾差补到最后一笔，保证合计分毫不差。"""
+    s = sum(weights)
+    if s <= 0 or not math.isfinite(total):
+        return [0.0] * len(weights)
+    fees = [round(total * w / s, 2) for w in weights]
+    if fees:
+        fees[-1] = round(fees[-1] + (total - sum(fees)), 2)
+    return fees
+
+
 def cmd_pull_fills(args) -> int:
     body = '''        rpts = get_execution_reports()
         result["fills"] = []
@@ -662,20 +699,48 @@ def cmd_pull_fills(args) -> int:
             px = float(g("price", g("last_px", 0)) or 0)
             fee = float(g("fee", g("commission", 0)) or 0)
             if vol > 0:
-                result["fills"].append([sym, side, vol, px, fee])'''
+                result["fills"].append([sym, side, vol, px, fee])
+        try:
+            cash = get_cash() or {}
+            if hasattr(cash, "get"):
+                cum = cash.get("cum_commission", 0)
+            else:
+                cum = getattr(cash, "cum_commission", 0)
+            result["cum_commission"] = float(cum or 0)
+        except Exception:
+            result["cum_commission"] = None'''
     data = _run_in_context(body)
     if not data.get("ok"):
         raise SystemExit(f"取成交失败：{data.get('error')}")
 
+    out = Path(args.out)
+    state_path = Path(getattr(args, "fee_state", None) or (out.parent / "fee_state.json"))
+
     fills = data.get("fills", [])
+    reported = sum(float(r[4]) for r in fills if len(r) >= 5)
+    if reported > 0:
+        # 回报真给了费用就用它，账户累计值只记状态不参与计算。
+        fees = [float(r[4]) for r in fills]
+    else:
+        cum = data.get("cum_commission")
+        prev = _load_fee_state(state_path) if cum is not None else None
+        if cum is not None and prev is not None and cum >= prev:
+            total = float(cum) - prev
+            weights = [int(r[2]) * float(r[3]) * (
+                FEE_RATE_SELL if r[1] == "sell" else FEE_RATE_BUY) for r in fills]
+            fees = _allocate_fees(total, weights)
+        else:
+            fees = [int(r[2]) * float(r[3]) * (
+                FEE_RATE_SELL if r[1] == "sell" else FEE_RATE_BUY) for r in fills]
+
     agg: dict = {}
-    for sym, side, vol, px, fee in fills:
-        k = (sym, side, f"{px:.4f}")
+    for (sym, side, vol, px), fee in zip(
+            [(r[0], r[1], int(r[2]), f"{float(r[3]):.4f}") for r in fills], fees):
+        k = (sym, side, px)
         a = agg.setdefault(k, [0, 0.0])
         a[0] += vol
         a[1] += fee
 
-    out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
@@ -683,6 +748,9 @@ def cmd_pull_fills(args) -> int:
         for (sym, side, px), (vol, fee) in sorted(agg.items()):
             w.writerow([sym, side, vol, px, f"{fee:.2f}"])
 
+    cum = data.get("cum_commission")
+    if cum is not None:
+        _save_fee_state(state_path, float(cum), out.stem)
     print(f"成交 {len(fills)} 条 -> 聚合 {len(agg)} 行 -> {out}")
     if not agg:
         print("[warn] 今天没有成交（空回报），reconcile 会按空批次处理")
@@ -731,6 +799,8 @@ def main() -> int:
 
     p = sub.add_parser("pull-fills", help="导出当日成交回报")
     p.add_argument("--out", required=True)
+    p.add_argument("--fee-state", default=None,
+                   help="账户累计佣金状态文件（默认 <fills 目录>/fee_state.json）")
 
     p = sub.add_parser("cancel-all", help="撤销全部未完成委托")
     p.add_argument("--dry-run", action="store_true")

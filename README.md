@@ -18,7 +18,7 @@
   实盘链路按这个方案实现；
 - 三份真实数据集（2020-2024 / 2015-2019 / 2025-01~2026-10）**不入库**，仓库只存内容指纹
   `data/MANIFEST.json`；
-- 456 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
+- 458 个测试；当前权威回测结果是 `results/EXP-20261022-*`。
 
 ## 2. 项目结构
 
@@ -55,7 +55,7 @@ a_share_quant/
 ```bash
 python -m venv .venv
 pip install -e ".[dev]"
-python -m pytest            # 456 passed；测试不读真实数据
+python -m pytest            # 458 passed；测试不读真实数据
 ```
 
 核心依赖：`pandas / numpy / scipy / matplotlib / pyyaml / pyarrow`。没有 GPU、没有数据库。
@@ -484,6 +484,13 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
    按 mtime 取最新目录，下游无需改。同时把 cooldown 状态键从信号日改成执行日，
    避免同一信号日重跑把冷静期连扣两次。注意：历史上已被覆盖的目录不会自动恢复，
    那几轮只能靠 `fills/` 和运行日志还原。
+
+44. **gm 仿真成交回报的 `fee` 恒 0，费用不能只信回报字段**。实测费率是买 2.1bp、
+   卖 12.1bp（佣金 2.1bp + 印花税 10bp），账户权威值在 `get_cash()['cum_commission']`。
+   `pull-fills` 改为优先用累计佣金差额，按成交额占比摊到各笔（合计分毫不差）；
+   拿不到累计值时按实测费率兜底，`fills/fee_state.json` 记上次累计值防重复扣。
+   2026-12-04 已把 10-28 ~ 11-26 共 17 个 `fills/*.csv` 回填，合计 **8,761.47 元**
+   （逐日取现金快照差额），历史 `reconcile.json` 里的 fee 字段仍是 0，不再重算。
 
 ## 13. 纪律
 

@@ -573,6 +573,69 @@ def test_pull_fills_directions_when_there_are_fills(fake_gm, monkeypatch, tmp_pa
     assert by["000001"][1] == "buy", f"side=1 应判 buy：{rows}"
     assert by["600000"][1] == "sell", f"side=2 应判 sell：{rows}"
     assert by["000001"][2] == "100" and by["600000"][2] == "200"
+    assert by["000001"][4] == "5.00", f"成交回报自带 fee 必须入账：{rows}"
+    assert by["600000"][4] == "3.00"
+
+
+def test_pull_fills_allocates_cum_commission_delta_when_reports_have_no_fee(monkeypatch, tmp_path):
+    """GM 成交回报的 fee 恒 0，真费用只能从账户累计佣金差额拿。
+
+    cum_commission 是账户权威值；按成交额占比摊到各笔，保证当日合计分毫不差。
+    """
+    import argparse
+    import csv
+
+    mod = _load_script("gm_bridge.py")
+    calls = []
+
+    def fake_run(body, timeout=120):
+        calls.append(body)
+        n = len(calls)
+        return {
+            "ok": True,
+            "fills": [
+                ["000001", "buy", 100, 10.0, 0.0],
+                ["600000", "sell", 200, 8.0, 0.0],
+            ],
+            "cum_commission": 1000.0 if n == 1 else 1042.0,
+        }
+
+    monkeypatch.setattr(mod, "_run_in_context", fake_run)
+    state = tmp_path / "fee_state.json"
+    out1 = tmp_path / "d1.csv"
+    out2 = tmp_path / "d2.csv"
+    assert mod.cmd_pull_fills(argparse.Namespace(out=str(out1), fee_state=str(state))) == 0
+    assert mod.cmd_pull_fills(argparse.Namespace(out=str(out2), fee_state=str(state))) == 0
+
+    rows = list(csv.DictReader(out2.open(encoding="utf-8")))
+    assert sum(float(r["fee"]) for r in rows) == pytest.approx(42.0)
+    by = {r["symbol"]: r for r in rows}
+    assert float(by["600000"]["fee"]) > float(by["000001"]["fee"]), "卖出含印花税，费用应更高"
+    # 同一份 cum_commission 不能重复扣
+    assert mod.cmd_pull_fills(argparse.Namespace(out=str(tmp_path / "d3.csv"),
+                                                 fee_state=str(state))) == 0
+    rows3 = list(csv.DictReader((tmp_path / "d3.csv").open(encoding="utf-8")))
+    assert sum(float(r["fee"]) for r in rows3) == pytest.approx(0.0)
+
+
+def test_pull_fills_falls_back_to_rate_when_account_has_no_commission(monkeypatch, tmp_path):
+    """没有累计佣金（演练/旧账户）时按已实测费率出费用，不能又写 0。"""
+    import argparse
+    import csv
+
+    mod = _load_script("gm_bridge.py")
+    monkeypatch.setattr(mod, "_run_in_context", lambda body, timeout=120: {
+        "ok": True,
+        "fills": [["000001", "buy", 1000, 10.0, 0.0],
+                  ["600000", "sell", 1000, 8.0, 0.0]],
+        "cum_commission": None,
+    })
+    out = tmp_path / "d.csv"
+    assert mod.cmd_pull_fills(argparse.Namespace(out=str(out),
+                                                 fee_state=str(tmp_path / "fee_state.json"))) == 0
+    rows = {r["symbol"]: r for r in csv.DictReader(out.open(encoding="utf-8"))}
+    assert float(rows["000001"]["fee"]) == pytest.approx(2.1)   # 10000 * 0.00021
+    assert float(rows["600000"]["fee"]) == pytest.approx(9.68)  # 8000 * 0.00121
 
 
 def test_real_place_orders_is_not_retried():

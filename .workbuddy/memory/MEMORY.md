@@ -37,6 +37,9 @@
   用信号日收盘判涨停会把「专买涨停股」的策略 100% 自我否决（2026-10-27 踩过）。
 - 数据更新要 `GM_TOKEN` 环境变量（gm 数据接口只认它），由 live_auto 从 `config/gm_account.yaml` 注入；
   拉行情与交易是两套凭据路径，改一边不代表另一边通。
+- gm 仿真成交回报的 `fee`/`commission` 恒 0，真费用在 `get_cash()` 的 `cum_commission`（含佣金+印花税）；
+  费率实测买 2.1bp、卖 12.1bp（佣金 2.1bp + 印花税 10bp）。历史回填用每日现金快照差额定总额、
+  按费率摊到每笔；`pull-fills` 用 `cum_commission` 差额，`fills/fee_state.json` 记上次值。
 
 ## 教训
 
