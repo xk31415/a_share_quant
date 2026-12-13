@@ -470,6 +470,22 @@ def _write_orders_csv(path: Path, rows: list[dict]) -> None:
             w.writerow({k: r.get(k, "") for k in ORDER_COLUMNS})
 
 
+def buy_room(holdings, quotes, cash, position):
+    """Unconfirmed sales release no exposure. Missing valuations block buys."""
+    if cash is None or not math.isfinite(cash) or cash < 0 or not 0 < position <= 1:
+        raise SystemExit("缺有效现金或仓位，拒绝买入")
+    value = 0.0
+    for symbol, shares in holdings.items():
+        price = quotes.get(symbol, {}).get("price")
+        if not price or not math.isfinite(price) or price <= 0:
+            print(f"[warn] {symbol} 无法估值，本轮禁止新增买入")
+            return 0.0
+        if type(shares) is not int or shares <= 0:
+            raise SystemExit("期初持仓非法")
+        value += shares * price
+    return max(0.0, min(cash, (cash + value) * position - value))
+
+
 def cmd_place_orders(args) -> int:
     orders_path = Path(args.orders)
     if not orders_path.exists():
@@ -499,6 +515,13 @@ def cmd_place_orders(args) -> int:
 
     # ---- 执行日涨跌停闸门（口径见模块 docstring）----
     codes = sorted({str(r["symbol"]).strip() for r in ordered})
+    summary_path = orders_path.with_name("summary.json")
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
+    capped = (summary.get("strategy") == "hype_watch" or getattr(args, "require_cap", False))
+    if capped and any(r["side"] == "buy" for r in ordered):
+        if use_market or not isinstance(summary.get("opening_holdings"), dict):
+            raise SystemExit("观察池买单需要限价与本轮期初持仓，请重新生成信号")
+        codes = sorted(set(codes) | set(summary["opening_holdings"]))
     quotes = _fetch_execution_quotes(codes, dt.date.today().isoformat())
     gated = apply_execution_gate(ordered, quotes)
     sent = [r for r in gated if (r.get("side") or "").lower() in ("buy", "sell")]
@@ -535,6 +558,15 @@ def cmd_place_orders(args) -> int:
         sent, quotes,
         slippage_rate=float(getattr(args, "slippage", 0.0005)),
         cash=None if getattr(args, "cash", None) is None else float(args.cash))
+    if capped and any(r["side"] == "buy" for r in sent):
+        room = buy_room(summary["opening_holdings"], quotes, args.cash, summary["position"])
+        buys = [r for r in sent if r["side"] == "buy"]
+        need = sum(r["amount"] for r in buys)
+        if need > room:
+            print(f"[warn] 未成交卖单不释放仓位，买入限额 {room:.2f}")
+            for row in buys:
+                row["shares"] = int(row["shares"] * room / need / LOT_SIZE) * LOT_SIZE
+                row["amount"] = round(row["shares"] * row["price"], 2)
     if pstats["repriced"]:
         print(f"执行日定价：{pstats['repriced']}/{len(sent)} 笔改为实时价"
               f"×(1±{pstats['slippage']:.4%})（orders.csv 的价只是信号日意图）")
@@ -574,6 +606,12 @@ def cmd_place_orders(args) -> int:
             continue
         sendable.append(r)
     if not sendable:
+        if capped:
+            # Separate evidence of zero submissions from actual placement.
+            _write_orders_csv(orders_path.with_name("no_submission.csv"), [])
+            _write_orders_csv(orders_path.with_name("placement_skipped.csv"), skipped + sent)
+            if gap:
+                return 2
         print("放行的委托股数全为 0，无单可发", flush=True)
         return 0
     sent = sendable
@@ -794,6 +832,7 @@ def main() -> int:
     p.add_argument("--max-orders", type=int, default=200)
     p.add_argument("--slippage", type=float, default=0.0005,
                    help="执行日定价滑点：买入 ×(1+s)、卖出 ×(1-s)，与回测 cost_model 同义")
+    p.add_argument("--require-cap", action="store_true")
     p.add_argument("--cash", type=float, default=None,
                    help="账户可用现金；给了就按预算缩减买入股数（比例缩减，与回测同口径）")
 

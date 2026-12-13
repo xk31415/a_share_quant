@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import json
 import os
 import re
 import subprocess
@@ -173,6 +174,11 @@ def run_step(name: str, cmd: list[str], log, timeout: int = 1800,
             print("  ! " + _safe(ln), flush=True)
         if not allow_fail:
             print(f"[FAIL] {name} 退出码 {p.returncode}", flush=True)
+    if name == "reconcile" and p.returncode == 1:
+        import re
+        if not re.search(r"(?m)^RECONCILE_DUPLICATE:[0-9a-f]{40}$", p.stdout or ""):
+            log.write("[FAIL] 对账退出 1 但没有重复批次标记，请人工核查\n")
+            return 2
     return p.returncode
 
 
@@ -272,12 +278,28 @@ def orders_for_reconcile(orders_path: Path) -> Path:
     `gm_bridge.py place-orders` 会把真实发送的委托写到同目录 `placement.csv`
     （被涨跌停闸门拦下的写 `placement_skipped.csv`）。没有 placement.csv
     （只算不下、dry-run、下单那步没跑完）就退回 orders.csv（策略意图）；
-    placement 比 orders 还旧说明它属于上一轮，同样退回。
+    只接受本轮 placement。观察池因额度归零时，另认同目录策略摘要和空委托标记。
     """
     p = orders_path.parent / "placement.csv"
     if p.exists() and p.stat().st_mtime >= orders_path.stat().st_mtime:
         return p
-    return orders_path
+    empty = orders_path.with_name("no_submission.csv")
+    if not empty.exists() or empty.stat().st_mtime_ns < orders_path.stat().st_mtime_ns:
+        return orders_path
+    summary_path = orders_path.with_name("summary.json")
+    if not summary_path.exists():
+        print("[warn] 缺少策略摘要，忽略 no_submission.csv", flush=True)
+        return orders_path
+    summary = json.loads(summary_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(summary, dict) or summary.get("strategy") != "hype_watch":
+        print("[warn] 非观察池摘要，忽略 no_submission.csv", flush=True)
+        return orders_path
+    with empty.open(encoding="utf-8-sig", newline="") as f:
+        rows = csv.reader(f, strict=True)
+        if (next(rows, None) != ["symbol", "side", "shares", "price", "amount", "note"]
+                or next(rows, None) is not None):
+            raise ValueError("no_submission.csv 必须只含标准委托表头")
+    return empty
 
 
 # 与 gm_bridge.DATA_GAP_NOTES 必须一致。live_auto 按设计不 import 那个模块
@@ -852,6 +874,8 @@ def stage_trade(cfg: dict, log, args) -> int:
     #    ×(1±滑点) 重算，与回测 price_col="open" + 滑点对齐；--cash 让它按预算缩减股数。
     #    09:15 那版用信号日收盘价挂单，实测 3 笔里 2 笔真实买不到、1 笔多付 3%。
     price_args = ["--slippage", str(cfg.get("slippage_rate", 0.0005))]
+    if strat == "hype_watch":
+        price_args.append("--require-cap")
     if cash is not None:
         price_args += ["--cash", str(cash)]
 
@@ -897,6 +921,9 @@ def stage_settle(cfg: dict, log, args) -> int:
     """取成交回报 -> 对账 -> 更新持仓。"""
     py = cfg["python_data"]
     date = today()
+    if args.dry_run:
+        log.write("演练跳过结算，不拉成交、不写账\n")
+        return 0
     fills_dir = ROOT / cfg["fills_dir"]
     fills_dir.mkdir(parents=True, exist_ok=True)
     fills = fills_dir / f"{date}.csv"
@@ -913,7 +940,14 @@ def stage_settle(cfg: dict, log, args) -> int:
         print(f"\n最近 24 小时没有委托文件（今天没调仓），跳过对账。")
         return 0
 
-    rec_orders = orders_for_reconcile(orders)
+    try:
+        rec_orders = orders_for_reconcile(orders)
+        if (rec_orders.name == "no_submission.csv"
+                and str(cfg.get("strategy", "equal_weight")).lower() != "hype_watch"):
+            raise ValueError("当前策略与观察池 no_submission.csv 不匹配")
+    except (OSError, ValueError, csv.Error) as exc:
+        print(f"[FAIL] 对账来源校验失败，未更新持仓：{exc}", flush=True)
+        return 2
     if rec_orders != orders:
         print(f"对账口径：{rec_orders.name}（实际发送的委托），"
               f"不含闸门拦下的 {orders.parent / 'placement_skipped.csv'}", flush=True)

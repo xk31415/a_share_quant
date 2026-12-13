@@ -56,3 +56,7 @@ _probe/
 config/gm_account.yaml
 live/logs/
 config/notify.yaml
+
+data/zz_ths_*/
+data/ai_chain/
+data/style_*/

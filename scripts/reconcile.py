@@ -65,6 +65,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from a_share_quant.live.reconcile import (
     FILL_SYMBOL_COLUMNS,
     ReconcileError,
@@ -97,15 +98,8 @@ def _load_holdings(path: str | None) -> dict[str, int]:
         # 路径打错时按空仓对账，全是买入的那天退出码 0，真实持仓被整份盖掉。
         raise SystemExit(f"持仓文件不存在：{p}。路径打错了？"
                          f"成交前确实空仓就不要传 --holdings，改加 --from-empty")
-    df = pd.read_csv(p, dtype={"symbol": str})
-    if not {"symbol", "shares"}.issubset(df.columns):
-        raise SystemExit(f"持仓文件缺列：需要 symbol,shares（{p}）")
-    out = {}
-    for sym, sh in zip(df["symbol"], pd.to_numeric(df["shares"], errors="coerce")):
-        if pd.isna(sh) or int(sh) <= 0:
-            continue
-        out[str(sym).strip()] = int(sh)
-    return out
+    from a_share_quant.live.book import read_holdings
+    return read_holdings(p, numeric=False)
 
 
 def _fills_digest(fills: pd.DataFrame) -> str:
@@ -347,6 +341,7 @@ def main() -> None:
                   f"加 --force 照常入账。\n"
                   f"不要删 {prev.name} 来解除——那会废掉这份持仓的保护。",
                   flush=True)
+            print("RECONCILE_DUPLICATE:" + dg, flush=True)
             sys.exit(1)
 
     # 超卖/超量/对不上单属于必须人工处理的问题，用非零退出码让脚本链能感知。

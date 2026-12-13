@@ -14,6 +14,8 @@ ST、停牌沿用股票池：策略再按当日 `is_st` / `is_suspended` 剔除�
 
 ---
 
+历史概念数据接入、日期边界和三段仿真记录见 [ZZShare 回放](hype_watch_zz.md)。
+
 ## 怎么跑
 
 ```bash
@@ -118,9 +120,9 @@ python scripts/run_baseline_backtest.py --strategy hype_watch \
 
 `circuit_breaker.enabled: true` 时：信号日收盘权益相对**近 `lookback` 个交易日峰值**的回撤 ≤ `max_drawdown`（默认 -0.08）则目标为空，并在随后的信号日继续空仓。`cooldown_days` 含触发当天，按**信号日**计数；默认日频时才等于 5 个交易日。频率改成周或月时，日志会警告这不是 N 个交易日。
 
-窗口是滚动峰值。20 天前的高点如果已经滚出窗口，就不再算。历史高点从回测第一天算起的那种回撤，这里不算。
+当前配置取最近 30 个有效净值点的滚动峰值。仿真判断前合并本次现金和持仓估值，同一执行日重跑不再扣减冷静期。
 
-权益序列里晚于信号日的点会被丢掉。样本不足 `lookback` 时用已有全部点算窗口内峰值回撤（至少 `min_points` 个，默认 3），不再一路 `circuit_warmup` 放行——不足 20 点也要防住深回撤；少于 `min_points` 才记 `circuit_warmup`。`-8%` 要写成 `-0.08`，写成 `-8` 会报错。
+权益序列里晚于信号日的点会被丢掉。样本不足 `lookback` 时用已有全部点算窗口内峰值回撤（至少 `min_points` 个，默认 3），不再一路 `circuit_warmup` 放行——不足完整窗口也要防住深回撤；少于 `min_points` 才记 `circuit_warmup`。`-8%` 要写成 `-0.08`，写成 `-8` 会报错。
 
 ---
 
@@ -177,4 +179,4 @@ symbol,theme,start_date,end_date
 | `circuit_breaker.max_drawdown` | -0.08 | 峰值回撤阈值 |
 | `circuit_breaker.cooldown_days` | 5 | 含触发当日 |
 
-已知限制见 README 第 30、41、42 条。
+执行日按未卖出持仓占用额度，可能延后补买。行业代理模式下单一行业集中会告警。已知限制见 README 第 30、41、42、48–50、53 条。

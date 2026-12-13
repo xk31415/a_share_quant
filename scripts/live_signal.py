@@ -35,6 +35,7 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from a_share_quant.data.loader import LocalFileProvider
 from a_share_quant.live.signal import (
     quote_symbols,
@@ -99,16 +100,8 @@ def _load_holdings(path: str | None) -> dict[str, int]:
     p = Path(path)
     if not p.exists():
         raise SystemExit(f"持仓文件不存在：{p}")
-    df = pd.read_csv(p, dtype={"symbol": str})
-    missing = {"symbol", "shares"} - set(df.columns)
-    if missing:
-        raise SystemExit(f"持仓文件缺列：{sorted(missing)}（需要 symbol,shares）")
-    out: dict[str, int] = {}
-    for sym, sh in zip(df["symbol"], pd.to_numeric(df["shares"], errors="coerce")):
-        if pd.isna(sh) or int(sh) <= 0:
-            continue
-        out[str(sym).strip()] = int(sh)
-    return out
+    from a_share_quant.live.book import read_holdings
+    return read_holdings(p)
 
 
 def _latest_prices(bars: pd.DataFrame, symbols: set[str],

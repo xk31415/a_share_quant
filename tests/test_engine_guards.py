@@ -519,27 +519,43 @@ def run(filename=None, mode=None, token=None):
 
 
 @pytest.fixture()
-def fake_gm():
-    """把假 gm 包放到 live/_tmp/gm：子进程脚本所在目录是 sys.path[0]，import gm 命中它。"""
-    import shutil
+def fake_gm(tmp_path):
+    """只隔离本次加载的桥接模块。子进程显式从临时根目录加载假 SDK。"""
+    import subprocess
     from pathlib import Path
-    gm_dir = Path(__file__).resolve().parents[1] / "live" / "_tmp" / "gm"
-    gm_dir.mkdir(parents=True, exist_ok=True)
+    from types import SimpleNamespace
+
+    mod = _load_script("gm_bridge.py")
+    mod._ROOT = tmp_path
+    mod._TMP_DIR = tmp_path / "generated scripts"
+    mod._load_account = lambda: ("faketok", "fakeacc")
+    gm_dir = tmp_path / "gm"
+    gm_dir.mkdir()
     (gm_dir / "__init__.py").write_text("", encoding="utf-8")
     (gm_dir / "api.py").write_text(_FAKE_GM_API, encoding="utf-8")
-    yield gm_dir
-    shutil.rmtree(gm_dir, ignore_errors=True)
+
+    def isolated(cmd, **kwargs):
+        script = Path(cmd[1]).resolve()
+        assert script.parent == mod._TMP_DIR.resolve()
+        # 禁用外部 PYTHONPATH、用户和系统站点钩子。写出 JSON 后异常退出也须报错。
+        child = subprocess.run(
+            [cmd[0], "-I", "-S", "-X", "utf8", *cmd[1:]], **kwargs
+        )
+        assert child.returncode == 0, (child.stdout, child.stderr)
+        return child
+
+    mod.subprocess = SimpleNamespace(run=isolated, TimeoutExpired=subprocess.TimeoutExpired)
+    return mod
 
 
-def test_status_and_pull_holdings_with_positions(fake_gm, monkeypatch, capsys, tmp_path):
+def test_status_and_pull_holdings_with_positions(fake_gm, capsys, tmp_path):
     """有持仓时 status / pull-holdings 必须 rc=0 且数值正确（评审 P0-1 回归锁）。
 
     旧缺陷：生成的子进程模块里引用了 gm_bridge 自己的 from_gm_symbol——
     空仓时循环体不执行看着全绿，有持仓必 NameError，实盘链路直接断。
     """
     import argparse
-    mod = _load_script("gm_bridge.py")
-    monkeypatch.setattr(mod, "_load_account", lambda: ("faketok", "fakeacc"))
+    mod = fake_gm
 
     rc = mod.cmd_status(argparse.Namespace())
     out = capsys.readouterr().out
@@ -556,14 +572,13 @@ def test_status_and_pull_holdings_with_positions(fake_gm, monkeypatch, capsys, t
     assert "SZSE." not in text
 
 
-def test_pull_fills_directions_when_there_are_fills(fake_gm, monkeypatch, tmp_path):
+def test_pull_fills_directions_when_there_are_fills(fake_gm, tmp_path):
     """有成交时 pull-fills 必须 rc=0 且买卖方向判定正确（评审 P0-1 回归锁）。
 
     同一缺陷的第三处只在有成交时才执行到；方向判错会让对账把买卖记反。
     """
     import argparse
-    mod = _load_script("gm_bridge.py")
-    monkeypatch.setattr(mod, "_load_account", lambda: ("faketok", "fakeacc"))
+    mod = fake_gm
 
     f = tmp_path / "f.csv"
     rc = mod.cmd_pull_fills(argparse.Namespace(out=str(f)))
@@ -1826,3 +1841,9 @@ def test_failure_hint_explains_missed_window(tmp_path, monkeypatch):
     text = "\n".join(lines)
     assert "今天不下单" in text, text
     assert gm_down is False
+
+def test_fake_gm_is_scoped_to_bridge(fake_gm):
+    """The temporary SDK must not intercept unrelated subprocesses in pytest."""
+    import subprocess
+    import sys
+    subprocess.run([sys.executable, "-I", "-S", "-c", "pass"],check=True)

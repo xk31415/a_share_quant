@@ -343,7 +343,8 @@ class BacktestEngine:
         sell_turnover_records: dict[pd.Timestamp, float] = {}
         cost_records: dict[pd.Timestamp, float] = {}
 
-        for d in trading_days:
+        history_sessions = getattr(self.strategy, "history_sessions", None)
+        for day_index, d in enumerate(trading_days):
             day_bars = bars_by_date.get(d, bars.iloc[0:0])
 
             # --- 先更新当日复权因子（停牌日不更新，与价格同口径） ---
@@ -479,7 +480,10 @@ class BacktestEngine:
 
             # --- 信号日收盘：生成次日执行的目标权重 ---
             if d in signal_dates:
-                hist = bars.loc[bars["trade_date"] <= d]
+                if history_sessions == 2 and day_index and not day_bars.empty and trading_days[day_index-1] in bars_by_date:
+                    hist = pd.concat([bars_by_date[trading_days[day_index-1]], day_bars])
+                else:
+                    hist = bars.loc[bars["trade_date"] <= d]
                 universe = self.universe_builder.get_universe(d)
                 warnings.extend(getattr(self.universe_builder, "warnings", []) or [])
                 # 可选钩子：账户级状态（例如回撤断路）只能在引擎里看到权益。

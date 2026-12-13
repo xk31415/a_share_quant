@@ -77,12 +77,12 @@ def atomic_write(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def save_cooldown_state(out_dir: Path, as_of: str, days: int) -> None:
+def save_cooldown_state(out_dir: Path, as_of: str, days: int, *, before=None) -> None:
     """落盘剩余冷静期。days 必须非负整数，拒绝绕过冷却的各种写法。"""
     if isinstance(days, bool) or not isinstance(days, int) or days < 0:
         raise ValueError(f"cooldown days 必须是非负整数，收到 {days!r}")
     payload = json.dumps(
-        {"date": str(as_of), "cooldown_left": int(days)},
+        {"date": str(as_of), "cooldown_left": int(days), **({} if before is None else {"before": before})},
         ensure_ascii=False, indent=1)
     atomic_write(out_dir / COOLDOWN_STATE, payload)
 
@@ -104,7 +104,16 @@ def load_cooldown_state(out_dir: Path, as_of: str) -> int:
             f"cooldown 状态文件字段非法：{path} 的 cooldown_left={days!r}，必须是非负整数。")
     saved = str(data.get("date", ""))
     today = str(as_of)
-    if saved and saved > today:
+    import datetime
+    try:
+        if datetime.date.fromisoformat(saved).isoformat() != saved:
+            raise ValueError
+    except ValueError:
+        raise SystemExit("cooldown 日期非法")
+    if "before" in data and (type(data["before"]) is not int or
+                             data["before"] not in ({days + 1} if days else {0, 1})):
+        raise SystemExit("cooldown 计数不一致")
+    if saved > today:
         raise SystemExit(
             f"cooldown 状态文件日期（{saved}）晚于本次信号日（{today}），"
             f"目录或时钟错乱，拒绝出信号。")
@@ -117,16 +126,8 @@ def _load_holdings(path: str | None) -> dict[str, int]:
     p = Path(path)
     if not p.exists():
         raise SystemExit(f"持仓文件不存在：{p}")
-    df = pd.read_csv(p, dtype={"symbol": str})
-    missing = {"symbol", "shares"} - set(df.columns)
-    if missing:
-        raise SystemExit(f"持仓文件缺列：{sorted(missing)}（需要 symbol,shares）")
-    out: dict[str, int] = {}
-    for sym, sh in zip(df["symbol"], pd.to_numeric(df["shares"], errors="coerce")):
-        if pd.isna(sh) or int(sh) <= 0:
-            continue
-        out[str(sym).strip()] = int(sh)
-    return out
+    from a_share_quant.live.book import read_holdings
+    return read_holdings(p)
 
 
 def _resolve_as_of(cal, requested: str | None) -> pd.Timestamp:
@@ -199,7 +200,9 @@ def _load_benchmark(data_dir: Path, code: str) -> pd.Series:
         raise SystemExit(f"benchmark.csv 里没有 {code}")
     s = rows.set_index("trade_date")["close"].sort_index()
     s.index = s.index.normalize()
-    s = s[~s.index.duplicated(keep="last")].dropna()
+    if s.index.has_duplicates:
+        raise SystemExit("基准日期重复")
+    s = s.dropna()
     return s
 
 
@@ -236,11 +239,13 @@ def _load_equity_history(path: Path) -> pd.Series:
         return pd.Series(dtype="float64")
     df = pd.read_csv(path)
     if "trade_date" not in df.columns or "equity" not in df.columns:
-        return pd.Series(dtype="float64")
+        raise SystemExit("净值历史缺列")
     s = pd.Series(
         df["equity"].astype(float).values,
         index=pd.to_datetime(df["trade_date"]).dt.normalize(),
         name="equity")
+    if s.index.has_duplicates or s.index.hasnans or not ((s > 0) & (s < float("inf"))).all():
+        raise SystemExit("净值历史非法")
     return s.sort_index()
 
 
@@ -420,6 +425,12 @@ def main() -> None:
     bench_code = str(params.benchmark or "000852")
     benchmark = _load_benchmark(data_dir, bench_code)
 
+    if params.excess_gate_active("rules"):
+        pair = cal.dates[cal.dates <= as_of][-2:]
+        values = benchmark.reindex(pair)
+        if len(pair) != 2 or not ((values > 0) & (values < float("inf"))).all():
+            raise SystemExit("基准缺信号日或前一交易日有效价格，拒绝出单")
+
     # ---- 排除指数代码，保留与指数撞码的个股（000852 = 石化机械）----
     excluded = live_excluded_symbols(rules.excluded_symbols)
 
@@ -434,27 +445,16 @@ def main() -> None:
     out_dir = root / args.out_dir
     eq_path = out_dir / EQ_HISTORY
     equity_hist = _load_equity_history(eq_path)
-    # cooldown 状态按**执行日**记：数据回退让同一信号日在两轮里出现时，
-    # 按信号日记会被连扣两次（2026-12-03 查账时发现的相邻缺陷）。
+    # 执行日相同则重放当日决策，跨执行日才继续倒计时。
     state_key = (pd.Timestamp(args.as_of).strftime("%Y-%m-%d")
                  if args.as_of else as_of.strftime("%Y-%m-%d"))
     restored_days = load_cooldown_state(out_dir, state_key)
     if restored_days > 0:
         print(f"[info] 恢复断路器冷静期：剩 {restored_days} 个信号日", flush=True)
-    strategy.restore_cooldown(restored_days)
-    strategy.observe_equity(as_of, equity_hist)
-
-    # ---- 出信号 ----
-    target = strategy.generate_target(as_of, bars, universe)
-    weights = target.weights   # {symbol: weight}
-
-    # ---- 价格 ----
     holdings = _load_holdings(args.holdings) if args.holdings else {}
-    need_prices = set(weights) | set(holdings)
+    need_prices = set(holdings)
     prices = _latest_prices(bars, need_prices, as_of)
     require_prices(holdings, prices, "持仓")
-    require_prices(weights, prices, "观察池")
-
     # ---- 资金：现金 + 持仓市值。没给现金时用总资产，不再把市值加一遍 ----
     held_value = sum(sh * prices[s] for s, sh in holdings.items())
     capital = account_capital(
@@ -463,6 +463,34 @@ def main() -> None:
         print(f"[warn] 未传 --cash，用总资产 {capital:,.0f} 出单；"
               f"持仓市值已经含在总资产里，不会再加一遍。"
               f"更可靠的是 --cash。", flush=True)
+
+    import math
+    if not math.isfinite(capital) or capital <= 0:
+        raise SystemExit("账户估值非法")
+    equity_hist.loc[as_of] = capital
+    # Replay the pre-decision counter, including on the final flat day.
+    state_file = out_dir / COOLDOWN_STATE
+    if state_file.exists():
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        if state["date"] == state_key:
+            restored_days = state.get("before", restored_days + 1 if restored_days else 0)
+    strategy.restore_cooldown(restored_days)
+    strategy.observe_equity(as_of, equity_hist)
+
+    # ---- 出信号 ----
+    target = strategy.generate_target(as_of, bars, universe)
+    weights = target.weights   # {symbol: weight}
+
+    if weights and not args.themes:
+        sectors = inst.loc[inst["symbol"].isin(weights), "industry"].dropna().unique()
+        if len(sectors) == 1:
+            strategy.warnings.append(
+                f"观察池集中于同一行业 {sectors[0]}，目标占总资产 {sum(weights.values()) * position:.1%}。"
+                "行业仅作题材代理，信号收益未经独立验证。")
+
+    # ---- 价格 ----
+    prices.update(_latest_prices(bars, set(weights), as_of))
+    require_prices(weights, prices, "观察池")
 
     # ---- 权重 → 目标股数 ----
     target_shares: dict[str, int] = {}
@@ -496,6 +524,7 @@ def main() -> None:
         "weights": {k: round(v, 4) for k, v in weights.items()},
         "target_shares": target_shares,
         "capital": round(capital, 2),
+        "opening_holdings": holdings,
         "n_orders": len(orders),
         "circuit_flat": strategy._circuit_flat,
         "circuit_reason": strategy._circuit_reason,
@@ -536,7 +565,8 @@ def main() -> None:
         return
     # 落盘的是 generate_target 递减后的剩余天数：触发当日 5→4，次日 4→3 …
     # 只在 bundle 真正写成功后保存，避免信号没落盘却把 cooldown 扣掉。
-    save_cooldown_state(out_dir, state_key, strategy.cooldown_left)
+    save_cooldown_state(out_dir, state_key, strategy.cooldown_left,
+                        before=strategy.cooldown_left + 1 if strategy._circuit_flat else 0)
     print(f"\n已写入 {run_dir}")
     print(f"委托 {len(orders)} 笔（orders.csv）")
     if strategy.cooldown_left > 0:

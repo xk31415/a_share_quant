@@ -376,6 +376,8 @@ class HypeWatchStrategy(Strategy):
         self._theme_map = (normalize_theme_map(theme_map)
                            if theme_map is not None else None)
         self._mode = resolve_input_mode(self.params, self._watchlist)
+        # Explicit membership is dated independently. Only today's and prior bars feed the rule.
+        self.history_sessions = 2 if self._theme_map is not None and self._mode == "rules" else None
         if self.params.excess_gate_active(self._mode) and benchmark is None:
             raise ValueError(
                 "设置了 min_theme_excess，但没有基准价格序列。"
@@ -648,8 +650,7 @@ class HypeWatchStrategy(Strategy):
         day = bars.loc[bars["trade_date"] == pd.Timestamp(ts)]
         if day.empty:
             return {}
-        indexed = day.set_index("symbol", drop=False)
-        return {str(sym): row for sym, row in indexed.iterrows()}
+        return dict(zip(day["symbol"], day.to_dict("records")))
 
     @staticmethod
     def _prev_date(bars: pd.DataFrame, ts: pd.Timestamp):
