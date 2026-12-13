@@ -4,6 +4,10 @@
 > 能不能全自动跑稳。**不是验证策略赚钱**——`reports/` 里的结论是「没有策略通过
 > 实盘门槛」，仿真账户赚了或亏了都不构成对策略的判断。
 
+当前掘金仿真使用 [AI 完整版](reports/ai_chain.md) `ai_full`。按 2025-12-31 锚定五个交易日换股，逐日更新市场状态和风险预算。外层倍数 1.0，单股目标最高 12%，每组最多三分之一预算。委托滑点 0.00075，仍受执行报价、整手、现金及未成交卖出约束。净值从首轮信号的实际账户权益起算，30 点回撤 8% 触发五个信号日冷静期。旧策略的冷静期和净值不参与计算。
+
+委托、持仓和断路状态放在 `live/ai_full/`，成交回报在 `fills/ai_full/`，监控心跳仍为 `live/heartbeat.json`。需要 requests、掘金、ZZShare 同花顺概念历史和中证指数接口。演练用 `--stage trade --dry-run`，只写 `live/_dryrun/ai_full/` 下的交易文件。回滚前先确认无挂单并核对仿真持仓，服务器上一版程序和配置备份在 `live/_tmp/backup_ai_20261213/`。
+
 ## 1. 架构
 
 ```
@@ -13,7 +17,7 @@ Windows 计划任务（周一~周五）
    │
    ├─ 09:29  live_auto.py --stage trade
    │            ├─ gm_bridge.py pull-holdings   （gm SDK 策略模式）
-   │            ├─ live_signal.py               （信号 / pandas）
+   │            ├─ live_signal_hype.py --ai-full（AI 信号）
    │            ├─ （等到 09:30:05 才下单）        order_time
    │            └─ gm_bridge.py place-orders    （gm SDK 策略模式）
    │
@@ -46,7 +50,7 @@ Windows 计划任务（周一~周五）
 ## 3. 你要做的（一次性）
 
 1. **确认掘金终端已登录**（登录态掉了交易就取不到账户）。
-2. **确认仿真资金是 100 万**（掘金终端 → 账户管理 → 出入金）。
+2. 核对仿真账户的实际净值、现金、持仓与未成交委托。100 万是初始资金，切换策略时不重置账户资金。
 3. `auto_trade` 已设为 `true`，计划任务已注册——**周一 08:30 开始自动跑**。
    想先停：`deploy\register_tasks.ps1 -Remove`。
 
@@ -59,14 +63,12 @@ $Py = "C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe
 # 1) 账户通不通（只读）
 & $Py scripts\gm_bridge.py status
 
-# 2) 全链路演练（不写数据、不下单）
-& $Py scripts\live_auto.py --stage all --dry-run
+# 2) 交易演练，读取仿真持仓，只写隔离目录和日志
+& $Py scripts\live_auto.py --stage trade --dry-run
 
-# 3) 手动触发一次（实际下单）
-Start-ScheduledTask -TaskName a_share_quant_trade
-
-# 4) 看日志
-type live\logs\$(Get-Date -Format yyyy-MM-dd).log
+# 3) 核对任务时间与当日日志
+Get-ScheduledTask -TaskName a_share_quant* | Get-ScheduledTaskInfo
+Get-Content "live\logs\$(Get-Date -Format yyyy-MM-dd).log" -Tail 40
 ```
 
 ## 5. 日常
@@ -77,17 +79,14 @@ type live\logs\$(Get-Date -Format yyyy-MM-dd).log
 | 看账户 | `& $Py scripts\gm_bridge.py status` |
 | 手动触发一次 | `Start-ScheduledTask -TaskName a_share_quant_trade` |
 | 紧急撤单 | `& $Py scripts\gm_bridge.py cancel-all` |
-| 非季度月也强制调仓 | 改 `config/live.yaml` 的 `ignore_quarter: true` |
+| 核对当日目标 | 查看 `live/ai_full/<运行目录>/summary.json` 中的 `ai`、`position`、`circuit_flat` |
 | 停掉自动化 | `deploy\register_tasks.ps1 -Remove` |
 
 ## 6. 关键约定
 
-* **季度调仓**：只在 1/4/7/10 月下单，其余月只检查不下单。
-  要改月频，`ignore_quarter: true`。
-* **委托口径**：`limit` = 按信号参考价挂单（默认，可能不成交）；
-  `market` = 市价（仿真里更接近"努力成交"）。8 周里建议先用 `limit`，
-  **不成交本身就是执行链路要暴露的信息**。
-* **先卖后买**：下单顺序是先卖腾资金再买，避免买单被"可用不足"卡住。
+* AI 策略每天检查交易资格和仓位，季度限制仅适用于等权策略。配置倍数 1.0 允许模型使用完整预算，当日目标可能为零。
+* AI 买单使用限价，按执行报价和滑点定价。先卖后买，未确认卖出不释放额度。实际成交以掘金回报为准。
+* 首轮从零冷静日启动。权益写入 `live/ai_full/equity_history.csv`，冷静期写入同目录 `circuit_cooldown.json`，同一执行日重跑不重复扣减。
 * **防呆**：单次超过 `max_orders`（默认 200）笔直接拒绝。
 * **重复入账**：`reconcile.py` 自带指纹，同一批成交再跑会退出码 1 并拒绝写盘。
 * **日志**：`live/logs/<日期>.log`，每个 stage 追加，失败也写在里面。
@@ -96,7 +95,7 @@ type live\logs\$(Get-Date -Format yyyy-MM-dd).log
 
 | 项 | 回测 | 仿真 | 影响 |
 |---|---|---|---|
-| 成交价 | t+1 开盘 + 滑点模型 | 执行日 09:30 实时价 ×(1±滑点) 挂限价，仿真按限价成交 | 口径已对齐（2026-10-28 起）；仍不可直接比收益 |
+| 成交价 | t+1 开盘 + 滑点模型 | 执行日 09:30 实时价 ×(1±滑点) 挂限价，成交以实际回报为准 | 口径已对齐（2026-10-28 起）；仍不可直接比收益 |
 | 下单时刻 | t+1 开盘 | 09:30:05（计划任务 09:29 启动、脚本等到此刻） | 09:15-09:25 只是竞价申报与撮合，无真实价格 |
 | 涨跌停判定 | 执行日开盘价 vs 当日涨跌停价 | 执行日 09:30 现价 vs 当日官方涨跌停价 | 口径已对齐，罕见分歧 |
 | 跌停能否买入 | 可以 | 可以（已对齐） | 一致 |
@@ -107,7 +106,7 @@ type live\logs\$(Get-Date -Format yyyy-MM-dd).log
 | 成本 | 佣金/印花税/滑点模型 | 仿真按规则收 | 大致一致 |
 
 下单时的涨跌停闸门（`gm_bridge.py place-orders`）把结果落两份文件：
-`placement.csv`（**实际发送**的委托，对账用它算成交率）与
+`placement.csv`（发送前记录的委托，存在该文件不能证明下单成功）与
 `placement_skipped.csv`（被拦下的 + 原因）。`orders.csv` 是策略意图，不改动。
 
 **结论用途**：8 周后看的是「链路是否无人值守跑稳、成交率如何、滑点多少」，
@@ -117,6 +116,6 @@ type live\logs\$(Get-Date -Format yyyy-MM-dd).log
 
 * 掘金终端必须保持登录；登录态掉了 `pull-holdings` 会失败，日志里能看到。
 * `pull-fills` 的成交回报字段名以实际返回为准，做了防御式取值；
-  第一次跑 settle 后**人工核对** `fills/<日期>.csv` 与终端里的成交是否一致。
+  第一次跑 settle 后**人工核对** `fills/ai_full/<日期>.csv` 与终端里的成交是否一致。
 * 数据更新依赖 gm 源；`update_dataset` 失败会让 `live_signal` 因数据过期拒绝出信号
   （这是设计，不是 bug）。

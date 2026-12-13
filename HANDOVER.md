@@ -19,11 +19,11 @@
 | 组件 | 状态 |
 |---|---|
 | 定时任务 | 计划任务三段：08:30 补数据 → **09:29** 信号（跑完拉持仓/算信号后**等到 09:30:05 才下单**，见 `live.yaml` 的 `order_time`）→ 15:35 取成交对账。三段均以 **`SYSTEM`** 身份运行（2026-11-19 起），不依赖账户密码 |
-| 策略 | `hype_watch` 观察池（3 只 / 半仓 / 日频）；`config/live.yaml` 的 `strategy` 可切 `equal_weight`。另有 `hotspot`（热点+龙头）只是研究规则，没有三段回测、不接实盘 |
+| 策略 | `ai_full` AI 产业链趋势与动态风控，最多九只，日频更新目标，仿真独立账本 `live/ai_full/` |
 | 下单 | `gm` SDK 策略模式（`scripts/gm_bridge.py`）；执行日涨跌停闸门与回测 `execution.py` 同口径 |
 | 账户 | 掘金仿真 100 万；token 在服务器 `config/gm_account.yaml`（不入库） |
 | 通知 | 钉钉机器人（`config/notify.yaml`，不入库）。trade 推「今日委托 N 笔 + 挂单价 + 涨跌幅」，settle 推「成交明细 + 持仓（按市值排序/占总仓位）+ 净值/日盈亏/累计」。**挂单价来自 `placement.csv`，不是 `orders.csv` 的信号日意图价**；**涨跌幅 = 价格 vs 前一交易日收盘，基准日写在块标题上**——行情落后于交易日历时（data 段漏更新）不出涨跌幅，改标「行情最新 X 日」，避免把几天/几个月的累计涨幅当成当日 |
-| 测试 | `python -m pytest` → **542 passed**，全绿才算改完 |
+| 测试 | `python -m pytest` → **546 passed**，全绿才算改完 |
 | 数字口径 | 唯一来源 `results/<EXP>/metrics.json`；引用任何数字前自己跑一遍核对 |
 
 **红线速记**（详见 `AGENTS.md`）：不用未来数据；不暴力调参；缺数据显式报错不放行；
@@ -31,7 +31,7 @@
 
 **日常入口**：看当天运行 → `live/logs/<日期>.log`；看账户 → `scripts/gm_bridge.py status`；
 停自动化 → `deploy\register_tasks.ps1 -Remove`。接手后先核对最近一个交易日的
-日志、钉钉推送与 `fills/<日期>.csv`（与掘金终端成交一致才算链路正常）。
+日志、钉钉推送与 `fills/ai_full/<日期>.csv`（与掘金终端成交一致才算链路正常）。
 三个计划任务 2026-11-19 起以 **`SYSTEM`** 身份运行，不再依赖账户密码，账户被锁定
 不会打断实盘（起因见 `README.md` 限制第 37 条 a）。
 
@@ -74,7 +74,7 @@
 不选股、不择时。预期是"跟上市场、回撤可控"，不是跑赢。把 `config/live.yaml` 的
 `strategy` 设成 `equal_weight` 才走这条链路（`live_signal.py`）。
 
-当前仿真自动化指到 `hype_watch`（观察池、日频、仓位见 `live.yaml` 的 `position`）。
+当前仿真自动化使用 `ai_full`，配置和依赖见 LIVE_SETUP.md。
 这是未验证规则的仿真，不是上面的等权方案，也不是买卖建议。
 
 ---
@@ -83,20 +83,19 @@
 
 ### 2.1 前置检查（每次开始前）
 
-- [ ] `python -m pytest` → **542 passed**
+- [ ] `python -m pytest` → **546 passed**
 - [ ] `python scripts/data_manifest.py verify`：2020-2024 与 2015-2019 两份 `[ok]`
       （2025-2026 每日更新后不一致属正常）
 - [ ] 基线回测 `annualized_return = 0.0610828468971103`（命令见 `QUICKSTART.md` §1）
 - [ ] `C:\Program Files\Python314\python.exe` 能 `import gm`，`GM_TOKEN` 已设置
 - [ ] `live/sample.json` 未被改动（`git diff --quiet live/sample.json`）
-- [ ] 总资产满足资金下限：100 只、40% 仓位约需 80 万以上（README 限制第 29 条）
+- [ ] 仅等权方案检查资金下限：100 只、40% 仓位约需 80 万以上（README 限制第 29 条）
 
 ### 2.2 8 周 paper trading
 
-不投真钱，按次日开盘价撮合，成交股数 = 委托股数（但成交股数不超过次日成交量的 10%）。
+仅在回测中使用次日开盘撮合与 10% 成交量限制。
 等权方案走：每日 `update_dataset` + `live_signal`、季度日下单、`reconcile` 入账、每周券商持仓核对
-（`QUICKSTART.md` §5）。当前 `live.yaml` 若是 `hype_watch`，每日由 `live_auto` 调
-`live_signal_hype.py`；下面的判据仍只看执行，收益不能当成规则有效。
+（`QUICKSTART.md` §5）。当前仿真每日调用 `live_signal_hype.py --ai-full`，使用掘金限价撮合和实际成交回报。以下判据只验证执行。
 
 **判据在执行层，不在收益层**（8 周收益没有统计意义）。五条工程指标任一超标就停下来修工程，不加资金：
 

@@ -291,7 +291,7 @@ def orders_for_reconcile(orders_path: Path) -> Path:
         print("[warn] 缺少策略摘要，忽略 no_submission.csv", flush=True)
         return orders_path
     summary = json.loads(summary_path.read_text(encoding="utf-8-sig"))
-    if not isinstance(summary, dict) or summary.get("strategy") != "hype_watch":
+    if not isinstance(summary, dict) or summary.get("strategy") not in ("hype_watch","ai_full"):
         print("[warn] 非观察池摘要，忽略 no_submission.csv", flush=True)
         return orders_path
     with empty.open(encoding="utf-8-sig", newline="") as f:
@@ -489,7 +489,8 @@ def trade_lines(cfg: dict, dry_run: bool = False, date: str | None = None) -> li
 
     涨跌幅 = 挂单价 vs 前一交易日收盘（`date` 缺省为今天，即执行日）。
     """
-    orders = find_recent_orders(cfg, out_dir="live/_dryrun" if dry_run else None)
+    dry_root = "live/_dryrun/ai_full" if cfg.get("strategy") == "ai_full" else "live/_dryrun"
+    orders = find_recent_orders(cfg, out_dir=dry_root if dry_run else None)
     if orders is None:
         return []
     rows = _read_rows(orders.parent / "placement.csv")
@@ -702,7 +703,7 @@ def _data_ran_today(cfg: dict) -> bool:
     日历停在旧日，光看文件分不出来。
     """
     import json
-    p = ROOT / str(cfg.get("out_dir") or "live") / "heartbeat.json"
+    p = ROOT / str(cfg.get("heartbeat_dir") or cfg.get("out_dir") or "live") / "heartbeat.json"
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -770,8 +771,10 @@ def stage_trade(cfg: dict, log, args) -> int:
     # 演练的目的是看「会出什么单」，不该动账户账本。
     if args.dry_run:
         sig_out = "live/_dryrun"
-        holdings_out = "live/_dryrun/holdings.csv"
-        cash_file = ROOT / "live" / "_dryrun" / "cash.txt"
+        if cfg.get("strategy") == "ai_full":
+            sig_out += "/ai_full"
+        holdings_out = sig_out + "/holdings.csv"
+        cash_file = ROOT / sig_out / "cash.txt"
     else:
         sig_out = cfg["out_dir"]
         holdings_out = cfg["holdings"]
@@ -822,13 +825,15 @@ def stage_trade(cfg: dict, log, args) -> int:
     #    会留在生产目录里，被下一轮的 find_recent_orders 当成真委托（PR #12 让
     #    信号脚本的 --dry-run 不写盘，但演练又要过闸门、需要这份文件，只能隔离）。
     strat = str(cfg.get("strategy", "equal_weight")).lower()
-    if strat == "hype_watch":
+    if strat in ("hype_watch", "ai_full"):
         sig_cmd = [py, "scripts/live_signal_hype.py",
                    "--data-dir", cfg["data_dir"],
                    "--holdings", holdings_out,
                    "--out-dir", sig_out,
                    "--as-of", date,
                    "--position", str(cfg["position"])]
+        if strat == "ai_full":
+            sig_cmd.append("--ai-full")
         themes = cfg.get("themes")
         if themes and str(themes).lower() not in ("null", "none", ""):
             sig_cmd += ["--themes", str(themes)]
@@ -845,6 +850,8 @@ def stage_trade(cfg: dict, log, args) -> int:
     if cfg.get("ignore_quarter"):
         sig_cmd.append("--ignore-quarter")
 
+    if strat == "ai_full":
+        sig_cmd.insert(1, "-u")
     rc = run_step(f"live_signal[{strat}]", sig_cmd, log, timeout=600)
     if rc != 0:
         return rc
@@ -853,6 +860,11 @@ def stage_trade(cfg: dict, log, args) -> int:
     if orders is None:
         print(f"\n最近 24 小时没有生成 orders.csv（非季度月只检查，或 --dry-run），不需下单。")
         return 0
+    if strat == "ai_full":
+        meta = json.loads(orders.with_name("summary.json").read_text(encoding="utf8"))
+        if meta.get("strategy") != strat or not meta.get("ai"):
+            print("[FAIL] AI 委托来源不匹配")
+            return 2
     print(f"\n委托文件：{orders}")
 
     # 2.4) 下单窗口闸门：StartWhenAvailable 的补跑可能拖到下午，
@@ -874,7 +886,7 @@ def stage_trade(cfg: dict, log, args) -> int:
     #    ×(1±滑点) 重算，与回测 price_col="open" + 滑点对齐；--cash 让它按预算缩减股数。
     #    09:15 那版用信号日收盘价挂单，实测 3 笔里 2 笔真实买不到、1 笔多付 3%。
     price_args = ["--slippage", str(cfg.get("slippage_rate", 0.0005))]
-    if strat == "hype_watch":
+    if strat in ("hype_watch", "ai_full"):
         price_args.append("--require-cap")
     if cash is not None:
         price_args += ["--cash", str(cash)]
@@ -943,7 +955,8 @@ def stage_settle(cfg: dict, log, args) -> int:
     try:
         rec_orders = orders_for_reconcile(orders)
         if (rec_orders.name == "no_submission.csv"
-                and str(cfg.get("strategy", "equal_weight")).lower() != "hype_watch"):
+                and str(cfg.get("strategy", "equal_weight")).lower() !=
+                json.loads(orders.with_name("summary.json").read_text(encoding="utf-8-sig"))["strategy"]):
             raise ValueError("当前策略与观察池 no_submission.csv 不匹配")
     except (OSError, ValueError, csv.Error) as exc:
         print(f"[FAIL] 对账来源校验失败，未更新持仓：{exc}", flush=True)
@@ -1001,7 +1014,7 @@ def write_heartbeat(cfg: dict, results: list[tuple[str, int]], dry_run: bool) ->
     22:37，本该 09:35 报的故障要拖到 16:37，已出监控时段）。
     """
     import json
-    out_dir = "live/_dryrun" if dry_run else cfg["out_dir"]
+    out_dir = "live/_dryrun" if dry_run else cfg.get("heartbeat_dir", cfg["out_dir"])
     p = ROOT / out_dir / "heartbeat.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     data: dict = {}
@@ -1134,6 +1147,8 @@ def main() -> int:
         lines = [f"**stage**: {args.stage}",
                  f"**时间**: {dt.datetime.now():%Y-%m-%d %H:%M:%S}",
                  f"**结果**: {'成功' if ok else '失败 rc=' + str(worst)}"]
+        if cfg.get("strategy") == "ai_full":
+            lines.append("**策略** AI 产业链趋势与动态风控")
         for s, rc in results:
             lines.append(f"- {s}: {'✓' if rc == 0 else '✗ rc=' + str(rc)}")
         if hint:

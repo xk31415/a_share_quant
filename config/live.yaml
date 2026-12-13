@@ -9,17 +9,19 @@ python_data:  C:\Users\Administrator\AppData\Local\Programs\Python\Python312\pyt
 
 # --- 路径（相对项目根）---
 data_dir:  data/processed_2025_2026
-holdings:  live/holdings.csv
-fills_dir: fills
-out_dir:   live
+holdings:  live/ai_full/holdings.csv
+fills_dir: fills/ai_full
+out_dir:   live/ai_full
+heartbeat_dir: live
 sample:    live/sample.json
 log_dir:   live/logs
 
 # --- 策略 ---
 # equal_weight = 等权 50 只，季度调仓（1/4/7/10）
 # hype_watch   = 观察池（日频，题材触发，pool_size 只）
-strategy: hype_watch
-position: 0.5
+# ai_full = AI 产业链趋势、市场状态和动态风控，position 仅为外层倍数
+strategy: ai_full
+position: 1.0
 ignore_quarter: false      # true = 非季度月也强制调仓
 themes: null               # hype_watch 用：题材成员 CSV 路径（不给则用行业代理）
 
@@ -31,7 +33,7 @@ max_orders: 200            # 超过这个笔数拒绝下单（防呆）
 # 执行日定价的滑点：挂单价 = 执行日实时价 ×(1±此值)，与 backtest/costs.py 的
 # slippage_rate 同义。2026-10-28 之前挂的是信号日收盘价，实测 3 笔里
 # 2 笔真实买不到、1 笔多付 3%。
-slippage_rate: 0.0005
+slippage_rate: 0.00075
 
 # 下单时刻（本地时间）。计划任务 09:29 启动，stage_trade 跑完拉持仓与算信号后等到这里。
 # 为什么不是开盘那一秒：09:15-09:25 是集合竞价的申报与撮合阶段（09:25 才出开盘价），

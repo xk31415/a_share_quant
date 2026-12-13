@@ -363,6 +363,7 @@ def main() -> None:
                     help="目标仓位 (0, 1]。缺省读 live.yaml，不默认 1")
     ap.add_argument("--ignore-quarter", action="store_true",
                     help="hype_watch 是日频，此参数无效（兼容 live_auto 调用）")
+    ap.add_argument("--ai-full",action="store_true")
     args = ap.parse_args()
 
     root = ROOT
@@ -393,7 +394,7 @@ def main() -> None:
     position = resolve_position(args.position, live_cfg.get("position"))
     market = settings.get("market_rules") or {}
     lot_size = int(market.get("lot_size", 100))
-    min_trade = DEFAULT_MIN_TRADE_VALUE
+    min_trade = 0 if args.ai_full else DEFAULT_MIN_TRADE_VALUE
     fallback_capital = float((settings.get("backtest") or {}).get(
         "initial_capital", 1_000_000))
 
@@ -411,7 +412,9 @@ def main() -> None:
     print(f"股票池 {len(universe)} 只", flush=True)
 
     # ---- 题材 ----
-    if args.themes:
+    if args.ai_full:
+        theme_map=None
+    elif args.themes:
         tp = Path(args.themes)
         if not tp.is_absolute():
             tp = root / tp
@@ -435,9 +438,23 @@ def main() -> None:
     excluded = live_excluded_symbols(rules.excluded_symbols)
 
     # ---- 策略 ----
-    strategy = HypeWatchStrategy(
+    strategy_type = HypeWatchStrategy
+    if args.ai_full:
+        from a_share_quant.strategies.ai_live import LiveAI, decide
+        from dataclasses import replace
+        from gm.api import set_token
+        from gm_bridge import _load_account
+        set_token(_load_account()[0])
+        params = replace(params, input_mode='rules')
+        strategy_type = LiveAI
+    strategy = strategy_type(
         params=params, theme_map=theme_map,
         benchmark=benchmark, excluded_symbols=excluded)
+
+    if args.ai_full:
+        strategy.ai_weights, strategy.ai_info = decide(
+            cal.dates[cal.dates <= as_of], bars, builder, excluded)
+        print("AI", strategy.ai_info, flush=True)
 
     # ---- 断路器：喂历史权益 + 恢复跨进程 cooldown ----
     # 实盘每天新进程、新实例，_cooldown_left 不持久化就会天天归零（cooldown 形同虚设）。
@@ -481,7 +498,7 @@ def main() -> None:
     target = strategy.generate_target(as_of, bars, universe)
     weights = target.weights   # {symbol: weight}
 
-    if weights and not args.themes:
+    if weights and not args.themes and not args.ai_full:
         sectors = inst.loc[inst["symbol"].isin(weights), "industry"].dropna().unique()
         if len(sectors) == 1:
             strategy.warnings.append(
@@ -517,9 +534,9 @@ def main() -> None:
     log_df = pd.DataFrame(strategy.signal_log)
     summary = {
         "as_of": as_of.isoformat(),
-        "strategy": "hype_watch",
+        "strategy": "ai_full" if args.ai_full else "hype_watch",
         "mode": strategy._mode,
-        "pool_size": params.pool_size,
+        "pool_size": 9 if args.ai_full else params.pool_size,
         "position": position,
         "weights": {k: round(v, 4) for k, v in weights.items()},
         "target_shares": target_shares,
@@ -533,8 +550,11 @@ def main() -> None:
     }
 
     # ---- 打印 ----
-    print(f"\n策略 hype_watch  信号日 {as_of.date()}  模式 {strategy._mode}  "
-          f"资金 {capital:,.0f}  仓位 {position:.0%}")
+    if args.ai_full:
+        summary["ai"] = strategy.ai_info
+        summary["position"] = min(1.0, sum(weights.values()) * position)
+    print(f"\n策略 {summary['strategy']}  信号日 {as_of.date()}  模式 {strategy._mode}  "
+          f"资金 {capital:,.0f}  仓位 {summary['position']:.0%}")
     if strategy._circuit_flat:
         print(f"  **断路器触发**（{strategy._circuit_reason}），目标空仓")
     if weights:
