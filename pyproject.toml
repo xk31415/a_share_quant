@@ -15,6 +15,7 @@ dependencies = [
     "scipy>=1.10",
     "matplotlib>=3.7",
     "PyYAML>=6.0",
+    "requests>=2.31",  # AI 产业链仿真取指数与题材成分；测试收集也会导入
 ]
 
 [project.optional-dependencies]
