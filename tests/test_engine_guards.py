@@ -922,7 +922,7 @@ def test_dry_run_writes_signals_to_isolated_dir(tmp_path, monkeypatch):
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "scripts" / "live_auto.py").read_text(
         encoding="utf-8")
-    assert '        sig_out = "live/_dryrun"' in src, "演练必须写到隔离目录"
+    assert '        sig_out = dry_trade_root(cfg)' in src, "演练必须写到隔离目录"
     assert '        sig_out = cfg["out_dir"]' in src, "正式运行仍写生产目录"
     assert "find_recent_orders(cfg, out_dir=sig_out)" in src, \
         "取委托也要去隔离目录，否则会翻到生产目录的上一轮"

@@ -9,9 +9,9 @@ python_data:  C:\Users\Administrator\AppData\Local\Programs\Python\Python312\pyt
 
 # --- 路径（相对项目根）---
 data_dir:  data/processed_2025_2026
-holdings:  live/ai_full/holdings.csv
-fills_dir: fills/ai_full
-out_dir:   live/ai_full
+holdings:  live/jointrisk/holdings.csv
+fills_dir: fills/jointrisk
+out_dir:   live/jointrisk
 heartbeat_dir: live
 sample:    live/sample.json
 log_dir:   live/logs
@@ -19,8 +19,8 @@ log_dir:   live/logs
 # --- 策略 ---
 # equal_weight = 等权 50 只，季度调仓（1/4/7/10）
 # hype_watch   = 观察池（日频，题材触发，pool_size 只）
-# ai_full = AI 产业链趋势、市场状态和动态风控，position 仅为外层倍数
-strategy: ai_full
+# jointrisk = AI 强市信号调仓、弱市五批滚动、独立账户风控，position 仅为外层倍数
+strategy: jointrisk
 position: 1.0
 ignore_quarter: false      # true = 非季度月也强制调仓
 themes: null               # hype_watch 用：题材成员 CSV 路径（不给则用行业代理）

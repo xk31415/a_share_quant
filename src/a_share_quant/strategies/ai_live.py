@@ -136,7 +136,7 @@ class LiveAI(HypeWatchStrategy):
             self._blank(
                 ts,
                 "watch",
-                "ai_full",
+                getattr(self, "ai_name", "ai_full"),
                 symbol=s,
                 theme=self.ai_info["chains"][s],
                 selected=True,

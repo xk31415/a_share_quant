@@ -86,11 +86,11 @@ def test_ai_starts_with_independent_account_state():
     from scripts.live_signal_hype import load_cooldown_state
 
     cfg = live_auto.config()
-    assert cfg["strategy"] == "ai_full" and cfg["position"] == 1
-    assert cfg["out_dir"] == "live/ai_full"
+    assert cfg["strategy"] == "jointrisk" and cfg["position"] == 1
+    assert cfg["out_dir"] == "live/jointrisk"
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         (base / "circuit_cooldown.json").write_text(
             '{"date":"2026-12-11","cooldown_left":4}'
         )
-        assert load_cooldown_state(base / "ai_full", "2026-12-14") == 0
+        assert load_cooldown_state(base / "jointrisk", "2026-12-14") == 0

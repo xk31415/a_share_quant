@@ -55,7 +55,7 @@ a_share_quant/
 ```bash
 python -m venv .venv
 pip install -e ".[dev]"
-python -m pytest            # 546 passed；部分测试依赖本地行情和 results/ 下的回归产物
+python -m pytest            # 551 passed；部分测试依赖本地行情和 results/ 下的回归产物
 ```
 
 核心依赖：`pandas / numpy / scipy / matplotlib / pyyaml / pyarrow`。没有 GPU、没有数据库。
@@ -209,7 +209,7 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
 （`000852`）的超额达到先验门槛才记入观察池，下一交易日按开盘或收盘撮合。
 没有已验证收益，不进入研究判定。策略类 `paper_only` 必须为 true。
 仿真账户下单不走 `live_signal.py`，而走 `scripts/live_signal_hype.py`
-（`live_auto` 在 `hype_watch` 和 `ai_full` 模式下分别调用对应规则）。
+（`live_auto` 在 `hype_watch`、`ai_full` 和 `jointrisk` 模式下分别调用对应规则）。
 参数、晨报 CSV 和纯规则路径见 [`reports/hype_watch.md`](reports/hype_watch.md)。
 
 **复现实验**：同一 commit + 同一数据指纹 + 同一配置。三段回测已在不同 pandas/pyarrow 版本上
@@ -231,7 +231,7 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
 
 ## 11. 实盘链路
 
-掘金仿真运行 [AI 完整版](reports/ai_chain.md)，由 `live_auto.py` 调用 `live_signal_hype.py --ai-full`。独立净值和冷静期从首次运行开始记录。部署、演练与回滚见 [LIVE_SETUP.md](LIVE_SETUP.md)。下列等权和观察池是可选路径。
+掘金仿真运行 [AI 自适应调仓与分档预算](reports/ai_hybrid.md)，由 `live_auto.py` 调用 `live_signal_hype.py --jointrisk`。独立净值和冷静期从首次运行开始记录。部署、演练与回滚见 [LIVE_SETUP.md](LIVE_SETUP.md)。下列等权和观察池是可选路径。
 
 `live_signal.py` 不做选股，只把"冻结样本 + 目标仓位"翻译成委托单：季度调仓（1/4/7/10 月）、
 整手买卖、清仓才带零股、停牌与已持有跌停股冻结、数据过期拒绝出单、资金不足拒绝出单。
@@ -520,9 +520,11 @@ python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
 
 61. **轮动收益对首次调仓日期敏感**。五日一次的科技核心龙头组合在 2026 年将首次选股推迟两日后，收益由负转正。更换起点还会改变断路和复仓日，不能根据表现事后选择起点。按三组分配预算时，早期组数不足还会被动降低仓位。见[AI 产业链轮动研究](reports/ai_rotation.md)。
 
-62. **零发送标记适用于观察池和 AI 策略**。对账优先使用本轮 `placement.csv`。仅当同目录摘要标明 `hype_watch` 或 `ai_full` 时才接受不早于委托且只有标准表头的 `no_submission.csv`。摘要缺失或属于其他策略时告警并回退到意图委托。观察池标记损坏或与结算策略冲突时退出 2，不更新持仓。修改时间不能区分同策略的不同批次，仍须每轮使用独立目录。
+62. **零发送标记适用于观察池和 AI 策略**。对账优先使用本轮 `placement.csv`。仅当同目录摘要标明 `hype_watch`、`ai_full` 或 `jointrisk` 时才接受不早于委托且只有标准表头的 `no_submission.csv`。摘要缺失或属于其他策略时告警并回退到意图委托。对账时 `jointrisk` 对全部委托核验策略摘要。摘要不符或零发送标记损坏时退出 2，不更新持仓。修改时间不能区分同策略的不同批次，仍须每轮使用独立目录。
 
-63. **AI 仿真需要实时取得题材和指数数据**。仿真使用 `ai_full`，股票池为主板与创业板。交易时读取 31 个概念的区间成员和三条指数，缺数据、混用题材版本或缺少换股锚点时停止出单。接口延迟可能错过下单窗口。独立状态在 `live/ai_full/`，详见 LIVE_SETUP.md。
+63. **AI 仿真需要实时取得题材和指数数据**。仿真使用 `jointrisk`，股票池为主板与创业板。交易时读取 31 个概念的区间成员和三条指数，缺数据、混用题材版本或缺少换股锚点时停止出单。接口延迟可能错过下单窗口。独立状态在 `live/jointrisk/`，详见 LIVE_SETUP.md。
+
+64. **仿真与回测定仓时间不同**。仿真按信号日收盘价计算整手目标和 1% 小额调仓门槛，执行日再用实时报价校验限价与额度。跳空可能改变成交量或使调仓金额跨过门槛。强市复原信号组合时，若近期没有足以强制换股的信号，最多回放至 2025-12-31，耗时随历史长度增长。演练耗时不能保证每次都在开盘前完成。
 
 ## 13. 纪律
 

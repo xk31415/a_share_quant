@@ -129,7 +129,7 @@ def test_main_wires_restore_before_observe_and_save_after_bundle():
     """
     src = (ROOT / "scripts" / "live_signal_hype.py").read_text(encoding="utf-8")
     i_restore = src.index("strategy.restore_cooldown(restored_days)")
-    i_observe = src.index("strategy.observe_equity(as_of, equity_hist)")
+    i_observe = src.index("strategy.observe_equity(as_of, history)")
     i_wrote = src.index("if not wrote:")
     i_save = src.index("save_cooldown_state(out_dir", i_wrote)
     assert i_restore < i_observe, "restore 必须在 observe_equity 之前"
