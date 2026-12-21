@@ -1,6 +1,7 @@
 """Rebuild the current five-session AI book from point-in-time inputs."""
 
-from concurrent.futures import ThreadPoolExecutor
+import time
+from email.utils import parsedate_to_datetime
 
 import numpy as np
 import pandas as pd
@@ -26,6 +27,40 @@ def intervals(rows, code, day):
     return out
 
 
+def request_data(get, url, params):
+    """Retry only idempotent reads, never retry an order or ignore a server delay."""
+    import requests
+
+    delays = (5, 15, 60)
+    for attempt in range(len(delays) + 1):
+        try:
+            response = get(url, params=params, timeout=12)
+            response.raise_for_status()
+        except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as exc:
+            r = exc.response
+            if attempt == len(delays) or (
+                r is not None and r.status_code not in (429, 500, 502, 503, 504)
+            ):
+                raise
+            wait = delays[attempt]
+            header = r.headers.get("Retry-After", "").strip() if r is not None else ""
+            if header:
+                try:
+                    seconds = (int(header) if header.isdecimal() else
+                               parsedate_to_datetime(header).timestamp() - time.time())
+                    wait = max(wait, seconds)
+                except (ValueError, TypeError, OverflowError, OSError):
+                    pass
+            if wait > 120:
+                raise
+            reason = r.status_code if r is not None else type(exc).__name__
+            print(f"[warn] AI 数据读取失败 {reason}，{wait:.1f} 秒后重试 "
+                  f"{attempt + 1}/{len(delays)} {url}", flush=True)
+            time.sleep(wait)
+        else:
+            return response.json()["data"]
+
+
 def fetch(days, window):
     import requests
     from gm.api import ADJUST_NONE, history
@@ -33,13 +68,9 @@ def fetch(days, window):
     last = str(days[-1].date())
     x = pd.DataFrame(index=days)
 
-    def get(url, params):
-        r = requests.get(url, params=params, timeout=12)
-        r.raise_for_status()
-        return r.json()["data"]
-
     a = pd.DataFrame(
-        get(
+        request_data(
+            requests.get,
             "https://www.csindex.com.cn/csindex-home/perf/index-perf",
             {
                 "indexCode": "930713",
@@ -69,9 +100,10 @@ def fetch(days, window):
     if not np.isfinite(x.values).all() or (x <= 0).any().any():
         raise ValueError("AI index gap")
 
-    def board(key):
+    def board(key, session):
         code = key[3:]
-        data = get(
+        data = request_data(
+            session.get,
             f"https://api.zizizaizai.com/v3/market/ths/boards/concept/{code}/members",
             {"date": last, "history": "true"},
         )
@@ -81,8 +113,12 @@ def fetch(days, window):
 
     panels = {d: {} for d in window}
     versions = set()
-    with ThreadPoolExecutor(3) as pool:
-        for key, version, rows in pool.map(board, MAP):
+    # One session, paced sequentially. A 429 pauses the entire concept feed.
+    with requests.Session() as session:
+        for index, key in enumerate(MAP):
+            if index:
+                time.sleep(0.6)
+            key, version, rows = board(key, session)
             versions.add(version)
             for d in window:
                 panels[d].setdefault(MAP[key], set()).update(

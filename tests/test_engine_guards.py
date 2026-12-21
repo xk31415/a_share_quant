@@ -1146,8 +1146,6 @@ def test_wait_until_sleeps_to_target(monkeypatch):
 def test_stage_trade_waits_for_order_time_before_placing(monkeypatch, tmp_path):
     """真实下单前必须等到 order_time（09:30:05），不能 09:15 拉完信号就挂单。
 
-    计划任务固定在 09:29 启动，而修改任务时间要重新输入注册时那个管理员密码
-    （Windows 对「存储密码」的任务，任何配置变更都要求重输）——所以等待放在脚本里。
     这条测试锁住「等待确实发生在 place-orders 之前」，与计划任务的时间无关。
     """
     import argparse
@@ -1801,10 +1799,10 @@ def test_dingtalk_push_converts_newlines(monkeypatch):
 
 # ---------------------------------------------------------------- 补跑不能乱下单
 def test_trade_window_allows_on_time():
-    """09:29 启动、09:30 下单，窗口内。"""
+    """09:26 启动、09:30 下单，窗口内。"""
     import datetime as dt
     mod = _load_script("live_auto.py")
-    ok, deadline = mod.trade_window_ok({}, dt.datetime(2026, 11, 3, 9, 29, 0))
+    ok, deadline = mod.trade_window_ok({}, dt.datetime(2026, 11, 3, 9, 26, 0))
     assert ok is True and deadline == "09:50"
 
 

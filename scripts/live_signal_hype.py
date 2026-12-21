@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import traceback
 import sys
 from pathlib import Path
 
@@ -596,6 +598,8 @@ def main() -> None:
 
     # ---- 打印 ----
     if is_ai:
+        if os.environ.get("AI_RUN_ID"):
+            summary["run_id"] = os.environ["AI_RUN_ID"]
         summary["ai"] = strategy.ai_info
         summary["position"] = min(1.0, sum(weights.values()) * position)
     print(f"\n策略 {summary['strategy']}  信号日 {as_of.date()}  模式 {strategy._mode}  "
@@ -637,6 +641,26 @@ def main() -> None:
     if strategy.cooldown_left > 0:
         print(f"断路器冷静期剩 {strategy.cooldown_left} 个信号日，已落盘")
 
+    # Only acknowledge a complete bundle, including both account state files.
+    if is_ai and summary.get("run_id"):
+        print("AI_SIGNAL_DONE:" + summary["run_id"], flush=True)
+
+
+def cli():
+    try:
+        main()
+    except BaseException as exc:
+        if isinstance(exc, SystemExit) and exc.code in (None, 0):
+            raise
+        # The SDK may override a failing interpreter exit during shutdown.
+        # All context managers inside main have already unwound at this point.
+        try:
+            traceback.print_exc()
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(2)
+
 
 if __name__ == "__main__":
-    main()
+    cli()

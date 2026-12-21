@@ -161,7 +161,8 @@ def test_jointrisk_dispatch_and_settlement(tmp_path, monkeypatch):
             bundle.mkdir()
             (bundle / "orders.csv").write_text(header)
             (bundle / "summary.json").write_text(
-                json.dumps({"strategy": "jointrisk", "ai": {"gate": 0}})
+                json.dumps({"strategy": "jointrisk", "ai": {"gate": 0},
+                            "run_id": kwargs["extra_env"]["AI_RUN_ID"]})
             )
         elif name == "place-orders(dry-run)":
             assert "--dry-run" in cmd and "--require-cap" in cmd

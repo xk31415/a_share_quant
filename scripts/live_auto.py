@@ -13,7 +13,7 @@
 三个 stage
 ----------
     data    （建议 08:30）更新行情数据到 T-1
-    trade   （建议 09:29）导出持仓 -> 算信号 -> 等开盘 -> 下单
+    trade   （建议 09:26）导出持仓 -> 算信号 -> 等开盘 -> 下单
     settle  （建议 15:35）取成交回报 -> 对账 -> 更新持仓
 
 用法
@@ -37,6 +37,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -159,6 +160,12 @@ def run_step(name: str, cmd: list[str], log, timeout: int = 1800,
             log.write(stream)
             if not stream.endswith("\n"):
                 log.write("\n")
+    run_id = (extra_env or {}).get("AI_RUN_ID")
+    if run_id and p.returncode == 0:
+        complete = f"AI_SIGNAL_DONE:{run_id}" in (p.stdout or "").splitlines()
+        if not complete or "Traceback (most recent call last):" in (p.stdout or "") + (p.stderr or ""):
+            log.write(f"[FAIL] {name} 子进程返回 0，但缺少完成标记或存在异常堆栈\n")
+            p.returncode = 2
     log.write(f"[exit {p.returncode}] {name}\n")
     log.flush()
 
@@ -223,10 +230,7 @@ def _wait_until(hhmmss: str, log=None) -> float:
     （000678 委托 16.01，当日最低 16.66），1 笔多付 3%。
     回测 `execution.py` 的口径是 t+1 **开盘价**，所以必须等开盘后再挂单。
 
-    实现方式选「脚本内等待」而不是「把计划任务改到 09:30」：
-      * schtasks /change 改时间要重新输入管理员密码，非交互会话里拿不到；
-      * 顺带拿到秒级精度（schtasks 的 /st 只能到分钟）。
-    计划任务 09:29 启动，前面几步（拉持仓、算信号）先跑完，只压住下单。
+    计划任务 09:26 启动，为接口重试预留时间。脚本等到秒级下单时刻。
 
     若启动时已过目标时刻（机器晚开机），立即下单——用当时的价格，不假装还赶得上开盘。
     """
@@ -543,7 +547,7 @@ def account_snapshot(cfg: dict) -> dict | None:
 
 
 def equity_series(cfg: dict) -> list[float]:
-    """equity_history.csv 里的净值序列（signal 每天 09:29 写前一日收盘值）。"""
+    """equity_history.csv 里的净值序列（signal 每天 09:26 写前一日收盘值）。"""
     path = ROOT / cfg["out_dir"] / "equity_history.csv"
     try:
         with path.open(encoding="utf-8-sig", newline="") as f:
@@ -668,7 +672,9 @@ def failure_hint(cfg: dict) -> tuple[list[str], bool]:
     elif steps:
         step = steps[-1][1]
         out.append(f"**卡在**: {step}")
-        if step in NO_ORDER_STEPS:
+        if step.startswith("live_signal[") and "HTTPError: 429" in tail:
+            out.append("**失败原因** 数据接口限流（HTTP 429），未生成有效信号")
+        if step in NO_ORDER_STEPS or step.startswith("live_signal["):
             out.append("**影响**: 一笔委托都没发出去（不是没成交，是没下单）")
         elif step == "place-orders":
             out.append("**影响**: 下单环节出错，**可能有部分委托已发出**，请人工核对成交")
@@ -788,7 +794,7 @@ def stage_trade(cfg: dict, log, args) -> int:
         cash_file = ROOT / cfg["log_dir"] / f"cash_{date}.txt"
 
     # 数据兜底：08:30 的 data 段可能压根没被触发（README 第 37 条），
-    #    只要 09:29 的 trade 起来了，这里就补一次再交易。trade 自己没启动时
+    #    只要 09:26 的 trade 起来了，这里就补一次再交易。trade 自己没启动时
     #    这层兜底同样失效（限制第 37、38 条：巡检已停，只能靠人查日志）。
     #    演练不补：演练不该改 data/。
     if not args.dry_run:
@@ -862,21 +868,32 @@ def stage_trade(cfg: dict, log, args) -> int:
     if cfg.get("ignore_quarter"):
         sig_cmd.append("--ignore-quarter")
 
+    run_id = None
     if strat in ("ai_full", "jointrisk"):
         sig_cmd.insert(1, "-u")
-    rc = run_step(f"live_signal[{strat}]", sig_cmd, log, timeout=600)
+        run_id = uuid.uuid4().hex
+    options = {"extra_env": {"AI_RUN_ID": run_id}} if run_id else {}
+    rc = run_step(f"live_signal[{strat}]", sig_cmd, log, timeout=600, **options)
     if rc != 0:
         return rc
 
     orders = find_recent_orders(cfg, out_dir=sig_out)
-    if orders is None:
-        print(f"\n最近 24 小时没有生成 orders.csv（非季度月只检查，或 --dry-run），不需下单。")
-        return 0
-    if strat in ("ai_full", "jointrisk"):
-        meta = json.loads(orders.with_name("summary.json").read_text(encoding="utf8"))
-        if not isinstance(meta, dict) or meta.get("strategy") != strat or not meta.get("ai"):
-            print("[FAIL] AI 委托来源不匹配")
+    if run_id:
+        try:
+            if orders is None:
+                raise ValueError("没有生成委托文件")
+            meta = json.loads(orders.with_name("summary.json").read_text(encoding="utf8"))
+            if (not isinstance(meta, dict) or meta.get("strategy") != strat
+                    or not meta.get("ai") or meta.get("run_id") != run_id):
+                raise ValueError("AI 委托与本轮信号不匹配")
+        except (OSError, ValueError) as exc:
+            message = f"[FAIL] {strat} 信号校验失败，拒绝下单：{exc}"
+            log.write(message + f"\n[exit 2] live_signal[{strat}]\n")
+            print(message, flush=True)
             return 2
+    elif orders is None:
+        print("最近 24 小时没有生成 orders.csv，不需下单。")
+        return 0
     print(f"\n委托文件：{orders}")
 
     # 2.4) 下单窗口闸门：StartWhenAvailable 的补跑可能拖到下午，
