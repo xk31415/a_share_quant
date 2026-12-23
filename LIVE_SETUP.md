@@ -4,11 +4,13 @@
 > 能不能全自动跑稳。**不是验证策略赚钱**——`reports/` 里的结论是「没有策略通过
 > 实盘门槛」，仿真账户赚了或亏了都不构成对策略的判断。
 
-当前掘金仿真使用 [AI 自适应调仓与分档预算](reports/ai_hybrid.md) `jointrisk`。从 2025-12-31 起按历史成分复原选股。强市采用信号驱动调仓，波动率目标 35%。半档采用最近五批等额滚动，波动率目标 15%，仓位再乘 0.5。AI 指数不高于 MA60 时空仓。外层倍数 1.0，单股目标最高 12%，每组最多三分之一预算。委托滑点 0.00075，仍受执行报价、整手、现金及未成交卖出约束。净值从首轮信号的实际账户权益起算，30 个信号日内回撤达 4% 或 6% 时分别保留 75% 或 50% 目标，达 8% 时空仓五个信号日（含触发日）。期满以最后一个冷静日重设短期参考点。120 个信号日内回撤达 15% 或 20% 时上限为目标的 50% 或 25%，两者取低。旧策略的冷静期和净值不参与计算。已有持仓调整不足账户权益 1% 时跳过，新建和清仓除外。
+当前掘金仿真使用 [科技核心50双广度与下跌保护](reports/core_defense.md) `dualguardrisk`。从 2025-12-31 起按历史成分复原选股。强市采用信号驱动调仓，波动率目标 35%。半档采用最近五批等额滚动，波动率目标 15%，仓位再乘 0.5。非强势档按核心指数趋势和波动率连续缩放，需站上 MA20。未站上 MA60 时还需 MA20 高于五日前且 20 日方向效率大于 0.25。核心50和全池各自站上个股 MA20 的比例均达一半时保留目标，仅一组达标则减半，均未达标则清零。外层倍数 1.0，单股目标最高 12%，每组最多三分之一预算。委托滑点 0.00075，仍受执行报价、整手、现金及未成交卖出约束。净值从首轮信号的实际账户权益起算，30 个信号日内回撤达 4% 或 6% 时分别保留 75% 或 50% 目标，达 8% 时空仓五个信号日（含触发日）。期满以最后一个冷静日重设短期参考点。120 个信号日内回撤达 15% 或 20% 时上限为目标的 50% 或 25%，两者取低。旧策略的冷静期和净值不参与计算。已有持仓调整不足账户权益 1% 时跳过，新建和清仓除外。
 
-检查摘要的 `ai.mode`、`ai.gate`、`ai.scale`、`ai.observations` 和 `ai.cooldown_left`。首次正式出信号后开始累计观察天数，演练独立记账。建议至少观察 60 个交易日，逐日核对实际成交、滑点和回撤。
+以昨日成分计指数收益，每日按近 20 日平均成交额重选 50 只，缺失退出价冻结并告警。核查最近 61 日七链及核心池，候选数量不足 200 时拒绝出单。旧版 `jointrisk` 只计算风控前目标，保存在同轮摘要 `ai.shadow`，不生成委托或单独计入净值。原账本留在 `live/jointrisk/`。
 
-委托、持仓和断路状态放在 `live/jointrisk/`，成交回报在 `fills/jointrisk/`，监控心跳仍为 `live/heartbeat.json`。需要 requests、掘金、ZZShare 同花顺概念历史和中证指数接口。演练用 `--stage trade --dry-run`，只写 `live/_dryrun/jointrisk/` 下的交易文件。回滚前先确认无挂单并核对仿真持仓，服务器上一版程序和配置备份在 `live/_tmp/backup_jointrisk_20261214/`。
+检查摘要的 `ai.top`、`ai.breadth`、`ai.confirm`、`ai.protect`、`ai.mode`、`ai.gate`、`ai.scale`、`ai.observations` 和 `ai.cooldown_left`。首次正式出信号后开始累计观察天数，演练独立记账。建议至少观察 60 个交易日，逐日核对实际成交、滑点和回撤。
+
+委托、持仓和断路状态放在 `live/dualguardrisk/`，成交回报在 `fills/dualguardrisk/`，监控心跳仍为 `live/heartbeat.json`。需要 requests、掘金、ZZShare 同花顺概念历史和中证指数接口。演练用 `--stage trade --dry-run`，只写 `live/_dryrun/dualguardrisk/` 下的交易文件。回滚前先确认无挂单并核对仿真持仓，服务器上一版程序和配置备份在 `live/_tmp/dualguardrisk_20261223/backup/`。
 
 ## 1. 架构
 
@@ -19,7 +21,7 @@ Windows 计划任务（周一~周五）
    │
    ├─ 09:26  live_auto.py --stage trade
    │            ├─ gm_bridge.py pull-holdings   （gm SDK 策略模式）
-   │            ├─ live_signal_hype.py --jointrisk（AI 信号）
+   │            ├─ live_signal_hype.py --dualguardrisk（AI 信号）
    │            ├─ （等到 09:30:05 才下单）        order_time
    │            └─ gm_bridge.py place-orders    （gm SDK 策略模式）
    │
@@ -81,14 +83,14 @@ Get-Content "live\logs\$(Get-Date -Format yyyy-MM-dd).log" -Tail 40
 | 看账户 | `& $Py scripts\gm_bridge.py status` |
 | 手动触发一次 | `Start-ScheduledTask -TaskName a_share_quant_trade` |
 | 紧急撤单 | `& $Py scripts\gm_bridge.py cancel-all` |
-| 核对当日目标 | 查看 `live/jointrisk/<运行目录>/summary.json` 中的 `ai`、`position`、`circuit_flat` |
+| 核对当日目标 | 查看 `live/dualguardrisk/<运行目录>/summary.json` 中的 `ai`、`position`、`circuit_flat` |
 | 停掉自动化 | `deploy\register_tasks.ps1 -Remove` |
 
 ## 6. 关键约定
 
 * AI 策略每天检查交易资格和仓位，季度限制仅适用于等权策略。配置倍数 1.0 允许模型使用完整预算，当日目标可能为零。
 * AI 买单使用限价，按执行报价和滑点定价。先卖后买，未确认卖出不释放额度。实际成交以掘金回报为准。
-* 首轮从零冷静日启动。权益写入 `live/jointrisk/equity_history.csv`，冷静期写入同目录 `circuit_cooldown.json`，同一执行日重跑不重复扣减。
+* 首轮从零冷静日启动。权益写入 `live/dualguardrisk/equity_history.csv`，冷静期写入同目录 `circuit_cooldown.json`，同一执行日重跑不重复扣减。
 * **防呆**：单次超过 `max_orders`（默认 200）笔直接拒绝。
 * 题材成员请求串行复用连接，相邻请求间额外等待 0.6 秒。指数与题材 HTTP 读取遇到 429、500、502、503、504、超时或连接错误，最多重试三次，分别至少等 5、15、60 秒。服务端要求更久时遵守 Retry-After，超过 120 秒直接终止本轮。信号总超时 600 秒。下单请求不随数据重试。
 * 主控给每次 AI 信号分配独立的 `AI_RUN_ID`。检查信号输出的 `AI_SIGNAL_DONE` 与本轮 `summary.json` 的 `run_id` 是否一致。信号异常或验证失败时交易阶段返回 2，超时返回 124。核查当日心跳、日志和成交回报，禁止拿历史委托补发。盘后复算请复制期初持仓、权益和冷静期到独立目录，仅运行信号脚本。
@@ -120,6 +122,6 @@ Get-Content "live\logs\$(Get-Date -Format yyyy-MM-dd).log" -Tail 40
 
 * 掘金终端必须保持登录；登录态掉了 `pull-holdings` 会失败，日志里能看到。
 * `pull-fills` 的成交回报字段名以实际返回为准，做了防御式取值；
-  第一次跑 settle 后**人工核对** `fills/jointrisk/<日期>.csv` 与终端里的成交是否一致。
+  第一次跑 settle 后**人工核对** `fills/dualguardrisk/<日期>.csv` 与终端里的成交是否一致。
 * 数据更新依赖 gm 源；`update_dataset` 失败会让 `live_signal` 因数据过期拒绝出信号
   （这是设计，不是 bug）。

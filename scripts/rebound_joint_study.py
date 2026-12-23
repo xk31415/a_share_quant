@@ -127,6 +127,32 @@ def exposure_study(base, state):
     pd.DataFrame(rows).to_csv(base / "exposure.csv", index=False)
 
 
+def compare_accounts(accounts, gate):
+    """Measure paired differences against both controls using the same prior-close state."""
+    stats = []
+    for name, (info, r, pnl) in accounts.items():
+        for control in CONTROL:
+            ref, c, ref_pnl = accounts[control]
+            prefix = control.removesuffix("risk")
+            info[prefix + "_pp"] = info["net"] - ref["net"]
+            info[prefix + "_dd"] = info["dd"] - ref["dd"]
+            rel = (1 + r) / (1 + c) - 1
+            info[prefix + "_ex3"] = net(rel.drop(rel.nlargest(3).index))
+            info[prefix + "_lo"], info[prefix + "_hi"] = np.percentile(
+                paired_blocks(r, c), [2.5, 97.5]
+            )
+            difference = (pnl - ref_pnl) / 10000
+            contributions = []
+            for g, regime in [(0, "off"), (0.5, "half"), (1, "strong")]:
+                v = difference[gate.iloc[:-1].eq(g).to_numpy()].sum()
+                contributions.append(v)
+                info[prefix + "_" + regime] = v
+            if abs(sum(contributions) - info[prefix + "_pp"]) > 1e-8:
+                raise ValueError("regime accounting")
+        stats.append(info)
+    return stats
+
+
 def study(root, year):
     base = root / year
     folder, days, offset = period(year)
@@ -149,26 +175,7 @@ def study(root, year):
             accounts[name] = (info, r, pnl)
             if k == 0 and not stress:
                 annual[name] = r.groupby(r.index.year).apply(net)
-        for name, (info, r, pnl) in accounts.items():
-            for control in CONTROL:
-                ref, c, ref_pnl = accounts[control]
-                prefix = control.removesuffix("risk")
-                info[prefix + "_pp"] = info["net"] - ref["net"]
-                info[prefix + "_dd"] = info["dd"] - ref["dd"]
-                rel = (1 + r) / (1 + c) - 1
-                info[prefix + "_ex3"] = net(rel.drop(rel.nlargest(3).index))
-                info[prefix + "_lo"], info[prefix + "_hi"] = np.percentile(
-                    paired_blocks(r, c), [2.5, 97.5]
-                )
-                difference = (pnl - ref_pnl) / 10000
-                contributions = []
-                for g, regime in [(0, "off"), (0.5, "half"), (1, "strong")]:
-                    v = difference[s.gate.iloc[:-1].eq(g).to_numpy()].sum()
-                    contributions.append(v)
-                    info[prefix + "_" + regime] = v
-                if abs(sum(contributions) - info[prefix + "_pp"]) > 1e-8:
-                    raise ValueError("regime accounting")
-            stats.append(info)
+        stats.extend(compare_accounts(accounts, s.gate))
     tab = pd.DataFrame(stats)
     tab.to_csv(base / "comparison.csv", index=False)
     pd.DataFrame(annual).to_csv(base / "annual.csv")

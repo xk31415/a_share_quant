@@ -517,7 +517,7 @@ def cmd_place_orders(args) -> int:
     codes = sorted({str(r["symbol"]).strip() for r in ordered})
     summary_path = orders_path.with_name("summary.json")
     summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
-    capped = (summary.get("strategy") in ("hype_watch","ai_full","jointrisk") or getattr(args, "require_cap", False))
+    capped = (summary.get("strategy") in ("hype_watch","ai_full","jointrisk","dualguardrisk") or getattr(args, "require_cap", False))
     if capped and any(r["side"] == "buy" for r in ordered):
         if use_market or not isinstance(summary.get("opening_holdings"), dict):
             raise SystemExit("观察池买单需要限价与本轮期初持仓，请重新生成信号")

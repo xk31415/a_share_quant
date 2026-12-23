@@ -11,7 +11,7 @@
 不是一个能赚钱的策略（结论见 §1）。
 
 **动手前必读顺序**：`AGENTS.md`（硬规则与真实踩过的坑，最重要）→ 本文 §1 / §6 / §7
-→ `README.md` 第 12 节 67 条已知限制 → `QUICKSTART.md`（常用命令）。
+→ `README.md` 第 12 节 72 条已知限制 → `QUICKSTART.md`（常用命令）。
 审查/修复类任务另有开工指令文档时，以它的 checklist 为准。
 
 **系统现状**（仿真自动化已部署，按交易日自动运行）：
@@ -19,11 +19,11 @@
 | 组件 | 状态 |
 |---|---|
 | 定时任务 | 计划任务三段：08:30 补数据 → **09:26** 信号（跑完拉持仓/算信号后**等到 09:30:05 才下单**，见 `live.yaml` 的 `order_time`）→ 15:35 取成交对账。三段均以 **`SYSTEM`** 身份运行（2026-11-19 起），不依赖账户密码 |
-| 策略 | `jointrisk` 强市信号调仓、半档五批滚动与独立账户风控，日频更新目标，仿真独立账本 `live/jointrisk/` |
+| 策略 | `dualguardrisk` 核心50双广度与下跌保护、强市信号调仓、半档五批滚动与独立账户风控，日频更新目标，仿真独立账本 `live/dualguardrisk/` |
 | 下单 | `gm` SDK 策略模式（`scripts/gm_bridge.py`）；执行日涨跌停闸门与回测 `execution.py` 同口径 |
 | 账户 | 掘金仿真 100 万；token 在服务器 `config/gm_account.yaml`（不入库） |
 | 通知 | 钉钉机器人（`config/notify.yaml`，不入库）。trade 推「今日委托 N 笔 + 挂单价 + 涨跌幅」，settle 推「成交明细 + 持仓（按市值排序/占总仓位）+ 净值/日盈亏/累计」。**挂单价来自 `placement.csv`，不是 `orders.csv` 的信号日意图价**；**涨跌幅 = 价格 vs 前一交易日收盘，基准日写在块标题上**——行情落后于交易日历时（data 段漏更新）不出涨跌幅，改标「行情最新 X 日」，避免把几天/几个月的累计涨幅当成当日 |
-| 测试 | `python -m pytest` → **582 passed**，全绿才算改完 |
+| 测试 | `python -m pytest` → **654 passed**，全绿才算改完 |
 | 数字口径 | 唯一来源 `results/<EXP>/metrics.json`；引用任何数字前自己跑一遍核对 |
 
 **红线速记**（详见 `AGENTS.md`）：不用未来数据；不暴力调参；缺数据显式报错不放行；
@@ -31,7 +31,7 @@
 
 **日常入口**：看当天运行 → `live/logs/<日期>.log`；看账户 → `scripts/gm_bridge.py status`；
 停自动化 → `deploy\register_tasks.ps1 -Remove`。接手后先核对最近一个交易日的
-日志、钉钉推送与 `fills/jointrisk/<日期>.csv`（与掘金终端成交一致才算链路正常）。
+日志、钉钉推送与 `fills/dualguardrisk/<日期>.csv`（与掘金终端成交一致才算链路正常）。
 三个计划任务 2026-11-19 起以 **`SYSTEM`** 身份运行，不再依赖账户密码，账户被锁定
 不会打断实盘（起因见 `README.md` 限制第 37 条 a）。
 
@@ -74,7 +74,7 @@
 不选股、不择时。预期是"跟上市场、回撤可控"，不是跑赢。把 `config/live.yaml` 的
 `strategy` 设成 `equal_weight` 才走这条链路（`live_signal.py`）。
 
-当前仿真自动化使用 `jointrisk`，配置和依赖见 LIVE_SETUP.md。
+当前仿真自动化使用 `dualguardrisk`，配置和依赖见 LIVE_SETUP.md。
 这是未验证规则的仿真，不是上面的等权方案，也不是买卖建议。
 
 ---
@@ -83,7 +83,7 @@
 
 ### 2.1 前置检查（每次开始前）
 
-- [ ] `python -m pytest` → **582 passed**
+- [ ] `python -m pytest` → **654 passed**
 - [ ] `python scripts/data_manifest.py verify`：2020-2024 与 2015-2019 两份 `[ok]`
       （2025-2026 每日更新后不一致属正常）
 - [ ] 基线回测 `annualized_return = 0.0610828468971103`（命令见 `QUICKSTART.md` §1）
@@ -95,7 +95,7 @@
 
 仅在回测中使用次日开盘撮合与 10% 成交量限制。
 等权方案走：每日 `update_dataset` + `live_signal`、季度日下单、`reconcile` 入账、每周券商持仓核对
-（`QUICKSTART.md` §5）。当前仿真每日调用 `live_signal_hype.py --jointrisk`，使用掘金限价撮合和实际成交回报。以下判据只验证执行。
+（`QUICKSTART.md` §5）。当前仿真每日调用 `live_signal_hype.py --dualguardrisk`，使用掘金限价撮合和实际成交回报。以下判据只验证执行。
 
 **判据在执行层，不在收益层**（8 周收益没有统计意义）。五条工程指标任一超标就停下来修工程，不加资金：
 
@@ -170,7 +170,7 @@ gm `sec_name` 判 ST 的未来函数（已撤回）、基准额外日期计数�
 
 | 文件 | 作用 |
 |---|---|
-| `README.md` | 工程说明 + **67 条已知限制**（编号被代码注释引用） |
+| `README.md` | 工程说明 + **72 条已知限制**（编号被代码注释引用） |
 | `QUICKSTART.md` | 操作手册：回测、数据、实盘每日流程、对账、退出码、排错 |
 | `AGENTS.md` | AI 行为约束 |
 | `reports/research.md` | 研究结论、实盘门槛与判定、实盘方案的依据 |

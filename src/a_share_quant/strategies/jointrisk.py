@@ -68,6 +68,10 @@ def decide_joint(days, bars, builder, excluded, source=fetch):
         b.pivot(index="trade_date", columns="symbol", values=k).reindex(history)
         for k in ["adj_close", "amount"]
     ]
+    return decide_book(history, close, amount, panels, builder, excluded, x, False)
+
+
+def decide_book(history, close, amount, panels, builder, excluded, x, rolling_below):
     # Work backwards until older selections provably cannot affect today's targets.
     # A retained event book always consists of yesterday's eligible trend stocks.
     # Three new picks outside that set force a refresh regardless of its contents.
@@ -86,6 +90,8 @@ def decide_joint(days, bars, builder, excluded, source=fetch):
         if not records:
             breadth = float(f.above.mean())
             gate = state(x.values.T, breadth)
+            if rolling_below and gate == 0:
+                gate = 0.5
         trending = set(f.index[f.trend])
         if gate == 1 and records and len(records[-1][1].keys() - trending) >= 3:
             break
@@ -114,7 +120,7 @@ def decide_joint(days, bars, builder, excluded, source=fetch):
     w = targets(recent, event, gate, vol)
     book = event if gate == 1 else {s: v for b in recent for s, v in b.items()}
     return w, dict(
-        rebalance=str((changed if gate == 1 else days[-1]).date()),
+        rebalance=str((changed if gate == 1 else history[-1]).date()),
         gate=gate,
         mode={0: "flat", 0.5: "rolling", 1: "event"}[gate],
         breadth=breadth,

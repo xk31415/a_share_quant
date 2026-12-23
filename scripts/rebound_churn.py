@@ -78,6 +78,12 @@ def study(base, state, market, ai, names):
             )
         )
     pd.DataFrame(blocks).to_csv(base / "signal_spells.csv", index=False)
+    account_churn(base, state, eff, names)
+
+
+def account_churn(base, state, eff, names):
+    """Measure actual completed round trips against the common signal calendar."""
+    weak = state.gate.eq(0)
     stats, detail = [], []
     for n in names:
         p = base / (n + "_0")

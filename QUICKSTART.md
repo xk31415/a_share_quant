@@ -20,7 +20,7 @@
 健康检查：
 
 ```bash
-python -m pytest                        # 582 passed（部分测试依赖本地行情和 results/ 下的回归产物）
+python -m pytest                        # 654 passed（部分测试依赖本地行情和 results/ 下的回归产物）
 python scripts/data_manifest.py verify  # 三份数据集各一行 [ok]；2025-2026 每日更新后会显示不一致，属正常
 python scripts/run_baseline_backtest.py --data-dir data/processed_2025_2026 \
     --start 2025-01-01 --end 2026-10-20 --benchmark 000852
@@ -45,7 +45,7 @@ python scripts/run_baseline_backtest.py --data-dir data/processed \
 ... --strategy hotspot
 
 # 炒作苗头观察池：paper / 观察仿真，不是买卖建议。
-# 回测不写下单文件。当前仿真账户使用 jointrisk，下面仅演示旧观察池回测。
+# 回测不写下单文件。当前仿真账户使用 dualguardrisk，下面仅演示旧观察池回测。
 # 参数与 CSV 列见 reports/hype_watch.md。没有已验证收益，不要把这次的净值写进研究结论。
 python scripts/run_baseline_backtest.py --strategy hype_watch \
     --data-dir data/processed_2025_2026 --start 2025-01-01 --end 2026-10-20 \
@@ -183,7 +183,7 @@ print(summarize(engine.run()))
 
 ## 5. 仿真与手动等权流程
 
-当前服务器运行 `jointrisk`。自动化操作和验收见 [LIVE_SETUP.md](LIVE_SETUP.md)。独立账本位于 `live/jointrisk/`，回报在 `fills/jointrisk/`。下文 5.1 起介绍手动等权方案，请勿将其账本或冻结样本用于 AI 仿真。
+当前服务器运行 `dualguardrisk`。自动化操作和验收见 [LIVE_SETUP.md](LIVE_SETUP.md)。独立账本位于 `live/dualguardrisk/`，回报在 `fills/dualguardrisk/`。下文 5.1 起介绍手动等权方案，请勿将其账本或冻结样本用于 AI 仿真。
 
 手动等权方案采用冻结样本等权 + 按可承受回撤定仓位（依据见 `reports/research.md` §8）。
 

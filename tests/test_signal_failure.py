@@ -74,7 +74,7 @@ def test_bad_bundle_never_reaches_broker(tmp_path, monkeypatch, kind):
         day = root / "day"
         day.mkdir()
         (day / "orders.csv").write_text("symbol,side,shares,price,amount,note\n")
-        meta = {"strategy": "jointrisk", "ai": {"gate": 1}, "run_id": "old"}
+        meta = {"strategy": cfg["strategy"], "ai": {"gate": 1}, "run_id": "old"}
         (day / "summary.json").write_text("{" if kind == "broken" else json.dumps(meta))
     broker = Mock(return_value=0)
     monkeypatch.setattr(auto, "run_step_retry", broker)
@@ -92,7 +92,7 @@ def test_failure_heartbeat_and_diagnosis(tmp_path, monkeypatch):
 
     def signal_failure(cfg, log, args):
         log.write("requests.exceptions.HTTPError: 429 Client Error\n")
-        log.write("[exit 2] live_signal[jointrisk]\n")
+        log.write("[exit 2] live_signal[dualguardrisk]\n")
         return 2
 
     monkeypatch.setitem(auto.STAGES, "trade", signal_failure)

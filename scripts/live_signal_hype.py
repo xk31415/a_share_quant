@@ -367,11 +367,14 @@ def main() -> None:
                     help="hype_watch 是日频，此参数无效（兼容 live_auto 调用）")
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--ai-full", action="store_true")
+    group.add_argument("--dualguardrisk", action="store_true")
     group.add_argument("--jointrisk", action="store_true")
     args = ap.parse_args()
-    is_ai = args.ai_full or args.jointrisk
-    if args.jointrisk and (Path(args.out_dir).name != "jointrisk" or args.themes):
-        ap.error("jointrisk requires independent output and point-in-time themes")
+    adaptive = args.jointrisk or args.dualguardrisk
+    adaptive_name = "dualguardrisk" if args.dualguardrisk else "jointrisk"
+    is_ai = args.ai_full or adaptive
+    if adaptive and (Path(args.out_dir).name != adaptive_name or args.themes):
+        ap.error(f"{adaptive_name} requires independent output and point-in-time themes")
 
     root = ROOT
     data_dir = Path(args.data_dir)
@@ -434,7 +437,7 @@ def main() -> None:
     # ---- 基准 ----
     bench_code = str(params.benchmark or "000852")
     # jointrisk uses the three technology indices inside decide_joint.
-    if args.jointrisk:
+    if adaptive:
         from dataclasses import replace
         params = replace(params, min_theme_excess=None)
         benchmark = None
@@ -466,17 +469,20 @@ def main() -> None:
 
     if is_ai:
         days = cal.dates[cal.dates <= as_of]
-        if args.jointrisk:
+        if adaptive:
             from a_share_quant.strategies.jointrisk import (
                 decide_joint, replay_builder, risk_window, scale, filter_orders)
             if (params.circuit_enabled, params.circuit_lookback, params.circuit_min_points,
                     params.circuit_max_drawdown, params.circuit_cooldown_days) != (True, 30, 3, -0.08, 5):
-                raise SystemExit("jointrisk 断路参数与研究版不符")
-            strategy.ai_name = "jointrisk"
+                raise SystemExit(f"{adaptive_name} 断路参数与研究版不符")
+            strategy.ai_name = adaptive_name
             builder = replay_builder(provider, rules, days)
             decide = decide_joint
+            if args.dualguardrisk:
+                from a_share_quant.strategies.dualguardrisk import decide_dual
+                decide = decide_dual
         strategy.ai_weights, strategy.ai_info = decide(days, bars, builder, excluded)
-        if args.jointrisk:
+        if adaptive:
             for msg in builder.warnings:
                 print(f"[warn] {msg}", flush=True)
         print("AI", strategy.ai_info, flush=True)
@@ -509,10 +515,10 @@ def main() -> None:
     import math
     if not math.isfinite(capital) or capital <= 0:
         raise SystemExit("账户估值非法")
-    if args.jointrisk:
+    if adaptive:
         if eq_path.exists() != (out_dir / COOLDOWN_STATE).exists() or (
                 eq_path.exists() and (equity_hist.empty or equity_hist.index[-1] > as_of)):
-            raise SystemExit("jointrisk 净值和冷静期状态异常")
+            raise SystemExit(f"{adaptive_name} 净值和冷静期状态异常")
     equity_hist.loc[as_of] = capital
     # Replay the pre-decision counter, including on the final flat day.
     state_file = out_dir / COOLDOWN_STATE
@@ -521,15 +527,15 @@ def main() -> None:
         if state["date"] == state_key:
             restored_days = state.get("before", restored_days + 1 if restored_days else 0)
     history = equity_hist
-    if args.jointrisk:
+    if adaptive:
         history, remaining = risk_window(equity_hist)
         # Same-day replays recompute the trigger from the pre-decision history.
         if state_file.exists() and state["date"] != state_key and remaining != restored_days:
-            raise SystemExit("jointrisk 冷静期与净值回放不一致")
+            raise SystemExit(f"{adaptive_name} 冷静期与净值回放不一致")
         restored_days = remaining
     strategy.restore_cooldown(restored_days)
     strategy.observe_equity(as_of, history)
-    if args.jointrisk:
+    if adaptive:
         long_dd = float(capital / equity_hist.tail(120).max() - 1)
         factor = scale(strategy._last_dd, long_dd)
         strategy.ai_weights = {s: w * factor for s, w in strategy.ai_weights.items()}
@@ -564,7 +570,7 @@ def main() -> None:
     orders = diff_orders(target_shares, holdings, prices,
                          lot_size=lot_size, min_trade_value=min_trade)
 
-    if args.jointrisk:
+    if adaptive:
         count = len(orders)
         orders = filter_orders(orders, holdings, capital)
         strategy.ai_info.update(filtered=count - len(orders), cooldown_left=strategy.cooldown_left)
@@ -581,9 +587,9 @@ def main() -> None:
     log_df = pd.DataFrame(strategy.signal_log)
     summary = {
         "as_of": as_of.isoformat(),
-        "strategy": strategy.ai_name if args.jointrisk else ("ai_full" if is_ai else "hype_watch"),
+        "strategy": strategy.ai_name if adaptive else ("ai_full" if is_ai else "hype_watch"),
         "mode": strategy._mode,
-        "pool_size": (45 if args.jointrisk else 9) if is_ai else params.pool_size,
+        "pool_size": (45 if adaptive else 9) if is_ai else params.pool_size,
         "position": position,
         "weights": {k: round(v, 4) for k, v in weights.items()},
         "target_shares": target_shares,
